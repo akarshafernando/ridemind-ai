@@ -48,13 +48,14 @@ The milestone establishes an end-to-end asynchronous investigation workflow:
 ### 4.1 In-Scope Goals
 * **Modular Monorepo Structure:** Establish a clean pnpm workspace separating `apps/api`, `apps/agent-worker`, `services/ml-service`, `packages/contracts`, and `packages/database`.
 * **Containerized Infrastructure & Dual-Profile DX:** Provide a local Docker Compose setup featuring PostgreSQL 16 (with PostGIS 3.4 and pgvector extensions pre-installed) and Redis 7, using `profiles: [demo]` in a single `docker-compose.yml` to support both a fast host-based dev workflow (`pnpm dev`) and a full multi-container demonstration profile (`docker compose --profile demo up`). Includes an idempotent, one-shot `migrate-seed` service to automatically run migrations and load seed data on demo startup.
-* **Relational & Spatial Schema:** Define Prisma schemas (pinned to exact version `6.0.1`) with PostGIS geography types (`geography(Point, 4326)`) for trips, investigations (with unique `idempotency_key` and `request_hash`), and model registry metadata.
-* **Deterministic Seeding & Dataset Tooling:** Provide a reproducible seed extraction script that samples 25,000 valid trips using a fixed random seed from candidate 2015 NYC TLC data (`yellow_tripdata_2015-01.csv`) into an approximately 2.4MB CSV (`data/seeds/tlc_manhattan_sample_25k.csv`), and an idempotent batch insert seed script (target: < 3 seconds runtime, < 50MB RAM).
+* **Relational & Spatial Schema:** Define Prisma schemas (pinned to exact version `6.0.1`) with PostGIS geography types (`geography(Point, 4326)`) for trips and investigations (with unique `idempotency_key` and `request_hash`).
+* **Deterministic Seeding & Dataset Tooling:** Provide a reproducible seed extraction script that samples 25,000 valid trips using a fixed random seed from candidate 2015 NYC TLC data (`yellow_tripdata_2015-01.csv`) into an approximately 2.4MB CSV (`data/seeds/tlc_manhattan_sample_25k.csv`, committed to version control), and an idempotent batch insert seed script (target: < 3 seconds runtime, < 50MB RAM).
 * **Async Job Lifecycle & Failure Resilience:** Implement full BullMQ queue coordination with idempotent job IDs, 3 attempts with exponential backoff, immediate dead-lettering for non-retryable errors, terminal failure logging via `QueueEvents`, and ML call timeout/5xx retries with configurable `ML_TIMEOUT_MS`.
 * **Contract-First ML Stub with Test Toggle:** Build a lightweight Python 3.11 FastAPI service exposing `/health`, `/models/info`, and `/predict/fare` with strict Pydantic models exporting OpenAPI definitions to generate TypeScript interfaces. Includes an environment-based test failure toggle (`SIMULATE_FAILURE="timeout"|"500"`, active only when `ENABLE_TEST_TOGGLES=true`), where `"timeout"` sleeps for 5s (exceeding the worker's configurable `ML_TIMEOUT_MS`).
 * **Security & Ingress Guardrails:** Enforce API-key validation (`x-api-key`) in NestJS using constant-time hash comparison and request payload validation.
 
 ### 4.2 Out-of-Scope Non-Goals
+* **Model Registry (Phase 4):** No `ModelRegistry` database table or artifact version tracking tables in Phase 0; deferred to Phase 4 (Fare ML Vertical Slice).
 * **Autonomous LLM Agents (Phase 2):** No Google ADK orchestrator or LLM-driven decision logic in Phase 0.
 * **MCP Domain Tools (Phase 1):** No Model Context Protocol servers in Phase 0.
 * **Trained Machine Learning Models (Phase 4):** No scikit-learn, XGBoost, or regression training scripts.
@@ -111,11 +112,11 @@ The project is organized as a pnpm monorepo:
 * **`packages/contracts` (TypeScript Library):**
   * Responsibilities: Houses generated TypeScript interfaces from the FastAPI OpenAPI schema via `openapi-typescript`, along with BullMQ job payload and result interfaces.
 * **`packages/database` (Prisma & Query Library):**
-  * Responsibilities: Houses `schema.prisma`, database migrations, custom SQL extension init scripts, typed raw spatial queries, and the idempotent CSV raw SQL batch insert seed script.
+  * Responsibilities: Houses `schema.prisma`, database migrations, custom SQL extension init scripts, typed raw spatial queries, connection pool configuration with statement timeouts, and the idempotent CSV raw SQL batch insert seed script.
 
 ### 5.3 Database Schema & PostGIS Modeling
 
-The project pins **Prisma 6.0.1**. In Prisma 6.0.1, `typedSql` is enabled via preview features. Extensions (`postgis`, `vector`) are created directly in the initial SQL migration script:
+The project pins **Prisma 6.0.1**. In Prisma 6.0.1, `typedSql` is enabled via preview features. Extensions (`postgis`, `vector`) are created directly in the initial SQL migration script. `Investigation.id` is typed as `@db.Uuid` to match `Trip.id`:
 
 ```prisma
 datasource db {
@@ -150,7 +151,7 @@ model Trip {
 }
 
 model Investigation {
-  id               String              @id @default(uuid())
+  id               String              @id @default(uuid()) @db.Uuid
   idempotency_key  String?             @unique
   request_hash     String?
   status           InvestigationStatus @default(PENDING)
@@ -163,18 +164,6 @@ model Investigation {
   updated_at       DateTime            @updatedAt
 
   @@map("investigations")
-}
-
-model ModelRegistry {
-  id            String   @id @default(uuid())
-  model_name    String
-  version       String   @unique
-  artifact_path String?
-  is_active     Boolean  @default(false)
-  metadata      Json?
-  created_at    DateTime @default(now())
-
-  @@map("model_registry")
 }
 ```
 
@@ -193,25 +182,26 @@ model ModelRegistry {
     * Streams raw NYC TLC CSV data from `data/raw/` (which is excluded via `.gitignore`).
     * Filters for valid Manhattan bounding box (lat `[40.7000, 40.8200]`, lon `[-74.0200, -73.9300]`), `passenger_count > 0`, and `fare_amount > 2.50`.
     * Performs deterministic uniform reservoir sampling using a **fixed random seed** (`seed=42`) to extract exactly 25,000 trips.
-    * Exports to `data/seeds/tlc_manhattan_sample_25k.csv` (approximate file size: ~2.4MB uncompressed, ~650KB gzipped).
+    * Exports to `data/seeds/tlc_manhattan_sample_25k.csv` (approximate file size: ~2.4MB uncompressed, ~650KB gzipped, pre-committed in version control).
   * **Idempotent Batch Ingestion Script (`pnpm db:seed`):**
     * Checks existing table row count: `SELECT COUNT(*)::int FROM trips`.
     * **Default Behavior:** If `trips` is non-empty (>0 rows), logs `"Trips table already seeded; skipping (use --force to truncate and re-seed)"` and exits cleanly with code 0.
     * **Force Flag (`--force`):** Truncates `trips` (`TRUNCATE TABLE trips;`) before executing insertion.
     * Executes multi-row batch inserts of 1,000 trips over `pg` directly, omitting `id` and `created_at` to use PostgreSQL server defaults:
       ```sql
+      -- Parameter annotations: $6, $8 = longitude; $7, $9 = latitude
       INSERT INTO trips (
         pickup_datetime, dropoff_datetime, passenger_count, trip_distance, fare_amount, pickup_location, dropoff_location
       ) VALUES (
         $1, $2, $3, $4, $5,
-        ST_SetSRID(ST_MakePoint($6, $7), 4326)::geography,
-        ST_SetSRID(ST_MakePoint($8, $9), 4326)::geography
+        ST_SetSRID(ST_MakePoint($6 /* lon */, $7 /* lat */), 4326)::geography,
+        ST_SetSRID(ST_MakePoint($8 /* lon */, $9 /* lat */), 4326)::geography
       )
       ```
     * **Performance targets:** Target < 3 seconds total runtime; target < 50MB peak heap usage.
 
-* **Spatial Query in Metres (`ST_DWithin`):**
-  Because `pickup_location` is stored as `geography(Point, 4326)`, `ST_DWithin` calculates true geodesic distance in metres directly on the spheroid. If no trips match within 500m, `historicalAverageFareWithin500m` returns `NULL` rather than a misleading zero:
+* **Spatial Query in Metres (`ST_DWithin`) with Statement Timeout:**
+  Executed with connection-level `statement_timeout = 3000ms`. Parameter order is `$1 = longitude`, `$2 = latitude`. If no trips match within 500m, `historicalAverageFareWithin500m` returns `NULL`:
   ```sql
   SELECT 
     COUNT(*)::int AS "historicalTripsWithin500m",
@@ -219,7 +209,7 @@ model ModelRegistry {
   FROM trips
   WHERE ST_DWithin(
     pickup_location,
-    ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography,
+    ST_SetSRID(ST_MakePoint($1 /* lon */, $2 /* lat */), 4326)::geography,
     500
   );
   ```
@@ -275,6 +265,9 @@ model ModelRegistry {
 ### 5.5 API Contract & Ingress Specifications
 
 All API endpoints require the `x-api-key` header unless noted otherwise.
+
+> [!NOTE]
+> **List Endpoints & Pagination:** N/A for Phase 0. Phase 0 provides point lookups by ID (`GET /api/v1/investigations/:id`). Search, list queries, and pagination are introduced in Phase 1 (Data & Analytics MCP).
 
 #### Error Format & Zod Mapping
 A custom NestJS `ZodValidationFilter` maps Zod validation issues into the standard NestJS exception envelope:
@@ -335,8 +328,8 @@ A custom NestJS `ZodValidationFilter` maps Zod validation issues into the standa
 
 3. **`GET /api/v1/investigations/:id`**
    * **Auth:** Required (`x-api-key`)
-   * **Responses:**
-     * **200 OK:** Returns current record status and result summary (the canonical single copy of the `DecisionSupportTrace` schema):
+   * **Responses (200 OK):**
+     * **State 1: `COMPLETED`** (Canonical single copy of the `DecisionSupportTrace` schema):
        ```json
        {
          "investigationId": "c8a14b18-7b94-4d89-9a74-d4b9b9a67451",
@@ -372,39 +365,62 @@ A custom NestJS `ZodValidationFilter` maps Zod validation issues into the standa
          "error": null
        }
        ```
+     * **State 2: `PENDING` / `PROCESSING`**
+       ```json
+       {
+         "investigationId": "c8a14b18-7b94-4d89-9a74-d4b9b9a67451",
+         "status": "PROCESSING",
+         "startedAt": "2026-11-24T10:05:01.000Z",
+         "completedAt": null,
+         "result": null,
+         "error": null
+       }
+       ```
+     * **State 3: `FAILED`**
+       ```json
+       {
+         "investigationId": "c8a14b18-7b94-4d89-9a74-d4b9b9a67451",
+         "status": "FAILED",
+         "startedAt": "2026-11-24T10:05:01.000Z",
+         "completedAt": "2026-11-24T10:05:04.000Z",
+         "result": null,
+         "error": "ML service connection timeout after 3 attempts"
+       }
+       ```
+   * **Error Responses:**
      * **404 Not Found:** `investigationId` does not exist.
      * **401 Unauthorized:** Missing or invalid `x-api-key`.
 
-### 5.6 Decision Support Trace Contract (Historical Spatial Metric)
+### 5.6 Decision Support Trace Interface
 
-The worker generates a typed trace persisted into `Investigation.result_summary`:
+The canonical JSON shape of `DecisionSupportTrace` is documented in Section 5.5 under `GET /api/v1/investigations/:id` (State 1: COMPLETED). In TypeScript, this contract is exported from `packages/contracts/src/queue-contracts.ts` as:
 
-```json
-{
-  "traceId": "c8a14b18-7b94-4d89-9a74-d4b9b9a67451",
-  "status": "COMPLETED",
-  "is_stub": true,
-  "hypothesis": {
-    "claim": "Estimated fare is consistent with historical 500m cluster average.",
-    "is_stub": true
-  },
-  "spatialContext": {
-    "historicalTripsWithin500m": 142,
-    "historicalAverageFareWithin500m": 17.80,
-    "searchRadiusMeters": 500,
-    "is_stub": false
-  },
-  "modelInference": {
-    "modelVersion": "v0.1.0-stub",
-    "baseFare": 18.50,
-    "confidenceScore": 0.85,
-    "is_stub": true
-  },
-  "timestamps": {
-    "enqueuedAt": "2026-11-24T10:05:00.000Z",
-    "completedAt": "2026-11-24T10:05:02.150Z",
-    "durationMs": 2150
-  }
+```typescript
+export interface DecisionSupportTrace {
+  traceId: string;
+  status: 'COMPLETED';
+  is_stub: boolean;
+  hypothesis: {
+    claim: string;
+    is_stub: boolean;
+  };
+  spatialContext: {
+    historicalTripsWithin500m: number;
+    historicalAverageFareWithin500m: number | null;
+    searchRadiusMeters: number;
+    is_stub: boolean;
+  };
+  modelInference: {
+    modelVersion: string;
+    baseFare: number;
+    confidenceScore: number;
+    is_stub: boolean;
+  };
+  timestamps: {
+    enqueuedAt: string;
+    completedAt: string;
+    durationMs: number;
+  };
 }
 ```
 
@@ -437,8 +453,9 @@ The worker generates a typed trace persisted into `Investigation.result_summary`
 1. **BullMQ Attempts & Exponential Backoff:**
    * Default queue configuration: `attempts: 3`, backoff `type: 'exponential', delay: 1000` (1s, 2s, 4s).
    * **Test-Suite Backoff Configuration:** For automated integration and E2E tests, the backoff delay is configurable via environment variable `BULLMQ_BACKOFF_DELAY_MS` (defaulting to 1000ms in production/dev, but lowered to 100ms in test environments with an explicit Jest test timeout of 10000ms) to prevent slow test execution.
-2. **Error Classification & Configurable Timeouts:**
-   * **Retryable Errors:** ML service network timeout (governed by configurable `ML_TIMEOUT_MS`, default 3000ms in production/dev, lowered to 500ms in tests), ML service HTTP 5xx responses, PostgreSQL connection pool timeout, transient Redis connection drops. BullMQ retries up to attempt 3.
+2. **Error Classification, Timeouts & Database Statement Limits:**
+   * **Database Statement Timeout:** Database connection pool sets `statement_timeout: 3000` (3000ms), ensuring runaway spatial queries fail fast and trigger worker retry handling.
+   * **Retryable Errors:** ML service network timeout (governed by configurable `ML_TIMEOUT_MS`, default 3000ms in production/dev, lowered to 500ms in tests), ML service HTTP 5xx responses, PostgreSQL query timeout / connection pool timeout, transient Redis connection drops. BullMQ retries up to attempt 3.
    * **Non-Retryable Errors:** Invalid payload coordinates unhandled by Zod, PostGIS geometry calculation errors, or HTTP 4xx response from internal services. If encountered, the worker throws an `UnrecoverableError`, causing BullMQ to halt retries immediately.
 3. **Terminal Failure Handling (Outcome-Driven via `QueueEvents`):**
    * *Mechanism (`to verify` against BullMQ docs):* A centralized `QueueEvents` listener intercepts all terminal job failure events (whether caused by exhausted retry attempts, an explicit `UnrecoverableError`, or worker timeout).
@@ -626,11 +643,11 @@ The implementation is broken down into small, ordered, independently verifiable 
 
 ### Step 0: Data Gate — TLC 2015 Source Verification and Sample Extraction
 
-* **Goal:** Verify coordinate presence in 2015 NYC TLC Yellow Taxi records, extract a reproducible 25,000-trip Manhattan sample using a fixed random seed, place the CSV in the repo, and ignore raw downloads.
+* **Goal:** Verify coordinate presence in 2015 NYC TLC Yellow Taxi records, extract a reproducible 25,000-trip Manhattan sample using a fixed random seed, place the pre-committed CSV in the repo, and ignore raw downloads.
 * **Files Touched:**
   * `.gitignore`: Ensure `data/raw/` is explicitly ignored.
-  * `scripts/extract-seed.py`: Python CLI tool streaming raw 2015 TLC CSV from `data/raw/`, checking coordinate columns (failing loudly with exit code 1 if missing), applying bounding box filters and uniform reservoir sampling (`seed=42`), and writing CSV.
-  * `data/seeds/tlc_manhattan_sample_25k.csv`: 25,000-row CSV file (~2.4MB uncompressed).
+  * `scripts/extract-seed.py`: Python CLI tool streaming raw 2015 TLC CSV from `data/raw/` (or via source URL `https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2015-01.parquet` / CSV mirror), checking coordinate columns (failing loudly with exit code 1 if missing), applying bounding box filters and uniform reservoir sampling (`seed=42`), and writing CSV.
+  * `data/seeds/tlc_manhattan_sample_25k.csv`: 25,000-row CSV file (~2.4MB uncompressed, committed to git for instant fresh-clone readiness).
   * `scripts/tests/test_extract_seed.py`: Unit test verifying missing coordinate detection, bounding box filtering, and exact 25,000 row output.
 * **Done when:** Running `python scripts/extract-seed.py` successfully validates raw data coordinates, generates `data/seeds/tlc_manhattan_sample_25k.csv` with exactly 25,000 rows, and `pytest scripts/tests/` passes.
 
@@ -638,9 +655,9 @@ The implementation is broken down into small, ordered, independently verifiable 
 
 ### Step 1: Workspace Skeleton, Base Packages, and Local Infrastructure
 
-* **Goal:** Establish the pnpm monorepo structure, shared TypeScript configurations, environment templates with startup validation, and base Docker Compose.
+* **Goal:** Establish the pnpm monorepo structure, shared TypeScript configurations, environment templates with startup validation, root scripts (including `db:migrate`), and base Docker Compose.
 * **Files Touched:**
-  * `package.json` (root): Add monorepo scripts (`pnpm dev`, `pnpm build`, `pnpm test`, `pnpm test:e2e`, `pnpm generate:contracts`, `pnpm db:seed`) and workspace devDependencies.
+  * `package.json` (root): Add monorepo scripts (`pnpm dev`, `pnpm build`, `pnpm test`, `pnpm test:e2e`, `pnpm generate:contracts`, `pnpm db:migrate`, `pnpm db:seed`) and workspace devDependencies.
   * `pnpm-workspace.yaml` (root): Define workspace paths (`apps/*`, `packages/*`, `services/*`).
   * `.env.example` (root): Document all environment variables with single-source DB credentials (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT`, `REDIS_PORT`), host-run URLs (`localhost`), a pre-configured demo API key (`rm_dev_test_key_12345`) with its SHA-256 hash (`API_KEY_HASH`), and test toggles.
   * `packages/tsconfig/base.json`: Base TypeScript compiler options (Node 20/22 target, strict mode).
@@ -654,14 +671,14 @@ The implementation is broken down into small, ordered, independently verifiable 
 
 ### Step 2: Database Schema, Migrations, and Curated Seed Ingestion
 
-* **Goal:** Initialize PostgreSQL extensions (`postgis`, `vector`), define Prisma models, generate migration with `--create-only`, and implement the fast raw SQL batch seeder with idempotency checks.
+* **Goal:** Initialize PostgreSQL extensions (`postgis`, `vector`), define Prisma models (with `Investigation.id @db.Uuid`), generate migration with `--create-only`, and implement the fast raw SQL batch seeder with idempotency checks.
 * **Files Touched:**
   * `packages/database/package.json`: Register `@ridemind/database` with `prisma@6.0.1`, `@prisma/client@6.0.1`, `pg`, `@types/pg`.
   * `packages/database/tsconfig.json`: TypeScript config extending `@ridemind/tsconfig/base.json`.
-  * `packages/database/prisma/schema.prisma`: Define Prisma datasource, generator (`typedSql` preview), enums, and models (`Trip`, `Investigation`, `ModelRegistry`).
+  * `packages/database/prisma/schema.prisma`: Define Prisma datasource, generator (`typedSql` preview), enums, and models (`Trip`, `Investigation`).
   * `packages/database/prisma/migrations/0_init/migration.sql`: Generated using `prisma migrate dev --create-only`, creating `postgis`/`vector` extensions, tables, and GiST index `trips_pickup_location_idx`.
   * `packages/database/src/seed.ts`: Stream-based Node.js batch insertion script (`pnpm db:seed`) executing parameterized multi-row batch inserts of 1,000 rows over `pg`. Includes idempotency check: skips insertion if `trips` already has rows unless `--force` is passed (which truncates).
-  * `packages/database/src/index.ts`: Export Prisma client instance.
+  * `packages/database/src/index.ts`: Export Prisma client instance and database pool configuration with `statement_timeout: 3000`.
   * `packages/database/test/seed.spec.ts`: Integration test verifying 25,000 rows inserted with valid PostGIS geometry and verifying idempotent skip behavior on repeat runs.
 * **Done when:** `pnpm --filter @ridemind/database prisma migrate deploy` succeeds, and `pnpm db:seed` inserts 25,000 trips into PostgreSQL meeting the target runtime (< 3 seconds) with zero memory errors.
 
@@ -679,7 +696,7 @@ The implementation is broken down into small, ordered, independently verifiable 
   * `packages/contracts/package.json`: Register `@ridemind/contracts` with `openapi-typescript` devDependency and script `generate:contracts`.
   * `packages/contracts/tsconfig.json`: TypeScript compiler options.
   * `packages/contracts/src/ml-contracts.ts`: Generated TypeScript interfaces from OpenAPI.
-  * `packages/contracts/src/queue-contracts.ts`: BullMQ investigation job payload and `DecisionSupportTrace` interfaces.
+  * `packages/contracts/src/queue-contracts.ts`: BullMQ investigation job payload and `DecisionSupportTrace` interface.
   * `packages/contracts/src/index.ts`: Public export barrel.
 * **Done when:** `pytest` in `services/ml-service` passes 100%, and running root `pnpm generate:contracts` populates `packages/contracts/src/ml-contracts.ts` with clean TypeScript types.
 
@@ -706,7 +723,7 @@ The implementation is broken down into small, ordered, independently verifiable 
 
 ### Step 4b: Agent Worker — Spatial Query, Haversine, and ML Client
 
-* **Goal:** Implement the BullMQ background worker executing Haversine distance calculations, PostGIS spatial queries, and ML service communication with configurable `ML_TIMEOUT_MS`.
+* **Goal:** Implement the BullMQ background worker executing Haversine distance calculations, PostGIS spatial queries (with 3000ms query timeout), and ML service communication with configurable `ML_TIMEOUT_MS`.
 * **Files Touched:**
   * `apps/agent-worker/package.json`: Worker dependencies.
   * `apps/agent-worker/src/common/utils/haversine.ts`: Utility function calculating straight-line geodesic distance in miles.
@@ -732,12 +749,12 @@ The implementation is broken down into small, ordered, independently verifiable 
 
 ### Step 4d: Containerization — Dockerfiles for API, Worker, ML Service & Seed Service
 
-* **Goal:** Author production-ready Dockerfiles for all applications, package the seed CSV into the database migration image, and integrate them into `docker-compose.yml` under the `demo` profile with full healthchecks and dependency wiring.
+* **Goal:** Author production-ready Dockerfiles for all applications, package the seed CSV into the database migration image with explicit entrypoint CMD, and integrate them into `docker-compose.yml` under the `demo` profile with full healthchecks and dependency wiring.
 * **Files Touched:**
   * `apps/api/Dockerfile`: Multi-stage Dockerfile building NestJS API with curl for healthchecks.
   * `apps/agent-worker/Dockerfile`: Multi-stage Dockerfile building NestJS Worker.
   * `services/ml-service/Dockerfile`: Python 3.11 Dockerfile running uvicorn with curl for healthchecks.
-  * `packages/database/Dockerfile`: Container image copying `data/seeds/tlc_manhattan_sample_25k.csv`, packaging migrations and idempotent seed runner.
+  * `packages/database/Dockerfile`: Container image copying `data/seeds/tlc_manhattan_sample_25k.csv`, packaging migrations and idempotent seed runner with `CMD ["sh", "-c", "pnpm prisma migrate deploy && pnpm db:seed"]`.
   * `docker-compose.yml`: Update service definitions for `api`, `agent-worker`, `ml-service`, and one-shot `migrate-seed` under `profiles: ["demo"]`.
 * **Done when:** `docker compose --profile demo build` completes without errors for all images.
 
