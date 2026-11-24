@@ -1,0 +1,2 @@
+VendorID,tpep_pickup_datetime,tpep_dropoff_datetime,passenger_count,trip_distance,RatecodeID,PULocationID,DOLocationID,fare_amount
+1,2016-07-01 00:00:00,2016-07-01 00:10:00,1,1.5,1,142,236,10.00
