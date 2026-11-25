@@ -1,0 +1,46 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["typedSql"]
+}
+
+enum InvestigationStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model Trip {
+  id               String                                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  pickup_datetime  DateTime
+  dropoff_datetime DateTime
+  passenger_count  Int
+  trip_distance    Decimal                                @db.Decimal(10, 2)
+  fare_amount      Decimal                                @db.Decimal(10, 2)
+  pickup_location  Unsupported("geography(Point, 4326)")
+  dropoff_location Unsupported("geography(Point, 4326)")
+  created_at       DateTime                               @default(now())
+
+  @@map("trips")
+}
+
+model Investigation {
+  id               String              @id @default(uuid()) @db.Uuid
+  idempotency_key  String?             @unique
+  request_hash     String?
+  status           InvestigationStatus @default(PENDING)
+  request_payload  Json
+  result_summary   Json?
+  error_message    String?
+  started_at       DateTime?
+  completed_at     DateTime?
+  created_at       DateTime            @default(now())
+  updated_at       DateTime            @updatedAt
+
+  @@map("investigations")
+}

@@ -1,21 +1,18 @@
 {
   "name": "ridemind-ai",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RideMind AI Phase 0 - Geospatial & ML Decision Support Platform",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "echo 'Run host services'",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "test:e2e": "echo 'Run E2E tests'",
+    "generate:contracts": "pnpm --filter @ridemind/contracts generate:contracts",
+    "db:migrate": "pnpm --filter @ridemind/database prisma migrate deploy",
+    "db:seed": "pnpm --filter @ridemind/database db:seed"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "devEngines": {
-    "packageManager": {
-      "name": "pnpm",
-      "version": "12.23.0",
-      "onFail": "download"
-    }
-  },
-  "packageManager": "pnpm@12.23.0",
-  "type": "module"
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
 }
