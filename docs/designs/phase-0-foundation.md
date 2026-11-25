@@ -201,8 +201,9 @@ model Investigation {
     * **Performance targets:** Target < 3 seconds total runtime; target < 50MB peak heap usage.
 
 * **Spatial Query in Metres (`ST_DWithin`) with Statement Timeout:**
-  Executed with connection-level `statement_timeout = 3000ms`. Parameter order is `$1 = longitude`, `$2 = latitude`. If no trips match within 500m, `historicalAverageFareWithin500m` returns `NULL`:
+  Executed with connection-level `statement_timeout = 3000ms` (governed by `DB_STATEMENT_TIMEOUT_MS`, default 3000ms for API and worker queries; migrate and seed operations use no timeout). Parameter order for `ST_MakePoint` is `$1 = longitude`, `$2 = latitude`. If no trips match within 500m, `historicalAverageFareWithin500m` returns `NULL`:
   ```sql
+  -- Parameter annotations: $1 = longitude, $2 = latitude
   SELECT 
     COUNT(*)::int AS "historicalTripsWithin500m",
     AVG(fare_amount)::float AS "historicalAverageFareWithin500m"
@@ -319,11 +320,11 @@ A custom NestJS `ZodValidationFilter` maps Zod validation issues into the standa
          "createdAt": "2026-11-24T10:05:00.000Z"
        }
        ```
-     * **200 OK:** If an `Idempotency-Key` was previously completed, returns the completed investigation record directly.
+     * **200 OK:** If an `Idempotency-Key` was previously completed, returns the completed investigation record directly (uses the same shape as `GET /api/v1/investigations/:id` State 1: `COMPLETED` below).
      * **400 Bad Request:** Payload validation fails.
      * **401 Unauthorized:** Missing or invalid `x-api-key`.
      * **409 Conflict:** If an `Idempotency-Key` is replayed with a payload differing from the initial submission.
-     * **422 Unprocessable Entity:** If an `Idempotency-Key` is replayed for an investigation that previously reached `FAILED` status, returning the failure reason.
+     * **422 Unprocessable Entity:** If an `Idempotency-Key` is replayed for an investigation that previously reached `FAILED` status, returning the failure reason (uses the same shape as `GET /api/v1/investigations/:id` State 3: `FAILED` below).
      * **500 Internal Server Error:** Database insert or Redis enqueue failure.
 
 3. **`GET /api/v1/investigations/:id`**
@@ -454,8 +455,8 @@ export interface DecisionSupportTrace {
    * Default queue configuration: `attempts: 3`, backoff `type: 'exponential', delay: 1000` (1s, 2s, 4s).
    * **Test-Suite Backoff Configuration:** For automated integration and E2E tests, the backoff delay is configurable via environment variable `BULLMQ_BACKOFF_DELAY_MS` (defaulting to 1000ms in production/dev, but lowered to 100ms in test environments with an explicit Jest test timeout of 10000ms) to prevent slow test execution.
 2. **Error Classification, Timeouts & Database Statement Limits:**
-   * **Database Statement Timeout:** Database connection pool sets `statement_timeout: 3000` (3000ms), ensuring runaway spatial queries fail fast and trigger worker retry handling.
-   * **Retryable Errors:** ML service network timeout (governed by configurable `ML_TIMEOUT_MS`, default 3000ms in production/dev, lowered to 500ms in tests), ML service HTTP 5xx responses, PostgreSQL query timeout / connection pool timeout, transient Redis connection drops. BullMQ retries up to attempt 3.
+   * **Database Statement Timeout:** Database connection pool sets `statement_timeout: 3000` (governed by `DB_STATEMENT_TIMEOUT_MS`, default 3000ms) for API and worker connections only; migrate and seed operations use no statement timeout. A database statement timeout is classified as a retryable error, ensuring runaway spatial queries fail fast and trigger worker retry handling.
+   * **Retryable Errors:** ML service network timeout (governed by configurable `ML_TIMEOUT_MS`, default 3000ms in production/dev, lowered to 500ms in tests), ML service HTTP 5xx responses, PostgreSQL query statement timeout (`DB_STATEMENT_TIMEOUT_MS`) / connection pool timeout, transient Redis connection drops. BullMQ retries up to attempt 3.
    * **Non-Retryable Errors:** Invalid payload coordinates unhandled by Zod, PostGIS geometry calculation errors, or HTTP 4xx response from internal services. If encountered, the worker throws an `UnrecoverableError`, causing BullMQ to halt retries immediately.
 3. **Terminal Failure Handling (Outcome-Driven via `QueueEvents`):**
    * *Mechanism (`to verify` against BullMQ docs):* A centralized `QueueEvents` listener intercepts all terminal job failure events (whether caused by exhausted retry attempts, an explicit `UnrecoverableError`, or worker timeout).
@@ -492,6 +493,7 @@ export interface DecisionSupportTrace {
   # Application Config
   PORT=3000
   NODE_ENV=development
+  DB_STATEMENT_TIMEOUT_MS=3000
   ML_TIMEOUT_MS=3000
   BULLMQ_BACKOFF_DELAY_MS=1000
 
@@ -644,9 +646,13 @@ The implementation is broken down into small, ordered, independently verifiable 
 ### Step 0: Data Gate — TLC 2015 Source Verification and Sample Extraction
 
 * **Goal:** Verify coordinate presence in 2015 NYC TLC Yellow Taxi records, extract a reproducible 25,000-trip Manhattan sample using a fixed random seed, place the pre-committed CSV in the repo, and ignore raw downloads.
+* **Source Download (to verify):** If raw data is not present in `data/raw/yellow_tripdata_2015-01.csv`, download from the third-party mirror via curl:
+  ```bash
+  mkdir -p data/raw && curl -sSL -f -o data/raw/yellow_tripdata_2015-01.csv "https://modin-datasets.s3.amazonaws.com/testing/yellow_tripdata_2015-01.csv" # to verify mirror URL
+  ```
 * **Files Touched:**
   * `.gitignore`: Ensure `data/raw/` is explicitly ignored.
-  * `scripts/extract-seed.py`: Python CLI tool streaming raw 2015 TLC CSV from `data/raw/` (or via source URL `https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2015-01.parquet` / CSV mirror), checking coordinate columns (failing loudly with exit code 1 if missing), applying bounding box filters and uniform reservoir sampling (`seed=42`), and writing CSV.
+  * `scripts/extract-seed.py`: Python CLI tool streaming raw 2015 TLC CSV from `data/raw/` (or via source URL / mirror), checking coordinate columns (failing loudly with exit code 1 if missing), applying bounding box filters and uniform reservoir sampling (`seed=42`), and writing CSV.
   * `data/seeds/tlc_manhattan_sample_25k.csv`: 25,000-row CSV file (~2.4MB uncompressed, committed to git for instant fresh-clone readiness).
   * `scripts/tests/test_extract_seed.py`: Unit test verifying missing coordinate detection, bounding box filtering, and exact 25,000 row output.
 * **Done when:** Running `python scripts/extract-seed.py` successfully validates raw data coordinates, generates `data/seeds/tlc_manhattan_sample_25k.csv` with exactly 25,000 rows, and `pytest scripts/tests/` passes.
@@ -678,9 +684,9 @@ The implementation is broken down into small, ordered, independently verifiable 
   * `packages/database/prisma/schema.prisma`: Define Prisma datasource, generator (`typedSql` preview), enums, and models (`Trip`, `Investigation`).
   * `packages/database/prisma/migrations/0_init/migration.sql`: Generated using `prisma migrate dev --create-only`, creating `postgis`/`vector` extensions, tables, and GiST index `trips_pickup_location_idx`.
   * `packages/database/src/seed.ts`: Stream-based Node.js batch insertion script (`pnpm db:seed`) executing parameterized multi-row batch inserts of 1,000 rows over `pg`. Includes idempotency check: skips insertion if `trips` already has rows unless `--force` is passed (which truncates).
-  * `packages/database/src/index.ts`: Export Prisma client instance and database pool configuration with `statement_timeout: 3000`.
+  * `packages/database/src/index.ts`: Export Prisma client instance and database pool configuration with `statement_timeout: 3000` (governed by `DB_STATEMENT_TIMEOUT_MS`).
   * `packages/database/test/seed.spec.ts`: Integration test verifying 25,000 rows inserted with valid PostGIS geometry and verifying idempotent skip behavior on repeat runs.
-* **Done when:** `pnpm --filter @ridemind/database prisma migrate deploy` succeeds, and `pnpm db:seed` inserts 25,000 trips into PostgreSQL meeting the target runtime (< 3 seconds) with zero memory errors.
+* **Done when:** `pnpm --filter @ridemind/database prisma migrate deploy` succeeds, `pnpm db:seed` inserts 25,000 trips into PostgreSQL with recorded seed runtime (target < 3 seconds), and zero memory errors.
 
 ---
 
@@ -754,7 +760,7 @@ The implementation is broken down into small, ordered, independently verifiable 
   * `apps/api/Dockerfile`: Multi-stage Dockerfile building NestJS API with curl for healthchecks.
   * `apps/agent-worker/Dockerfile`: Multi-stage Dockerfile building NestJS Worker.
   * `services/ml-service/Dockerfile`: Python 3.11 Dockerfile running uvicorn with curl for healthchecks.
-  * `packages/database/Dockerfile`: Container image copying `data/seeds/tlc_manhattan_sample_25k.csv`, packaging migrations and idempotent seed runner with `CMD ["sh", "-c", "pnpm prisma migrate deploy && pnpm db:seed"]`.
+  * `packages/database/Dockerfile`: Container image copying `data/seeds/tlc_manhattan_sample_25k.csv`, packaging migrations, Prisma CLI (which must be retained in the final runtime image), and idempotent seed runner with entrypoint `CMD ["sh", "-c", "pnpm prisma migrate deploy && pnpm db:seed"]`.
   * `docker-compose.yml`: Update service definitions for `api`, `agent-worker`, `ml-service`, and one-shot `migrate-seed` under `profiles: ["demo"]`.
 * **Done when:** `docker compose --profile demo build` completes without errors for all images.
 
