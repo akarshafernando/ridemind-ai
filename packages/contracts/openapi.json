@@ -1,0 +1,309 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "RideMind ML Service",
+    "description": "Deterministic ML prediction stub and baseline model service for RideMind AI",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Health",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/models/info": {
+      "get": {
+        "summary": "Model Info",
+        "operationId": "model_info_models_info_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelInfoResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/predict/fare": {
+      "post": {
+        "summary": "Predict Fare",
+        "operationId": "predict_fare_predict_fare_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FarePredictionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FarePredictionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CalculatedFeatures": {
+        "properties": {
+          "trip_distance_miles": {
+            "type": "number",
+            "title": "Trip Distance Miles"
+          },
+          "is_peak_hour": {
+            "type": "boolean",
+            "title": "Is Peak Hour"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "trip_distance_miles",
+          "is_peak_hour"
+        ],
+        "title": "CalculatedFeatures"
+      },
+      "FarePredictionRequest": {
+        "properties": {
+          "pickup_latitude": {
+            "type": "number",
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Pickup Latitude",
+            "description": "Pickup latitude"
+          },
+          "pickup_longitude": {
+            "type": "number",
+            "maximum": 180.0,
+            "minimum": -180.0,
+            "title": "Pickup Longitude",
+            "description": "Pickup longitude"
+          },
+          "dropoff_latitude": {
+            "type": "number",
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Dropoff Latitude",
+            "description": "Dropoff latitude"
+          },
+          "dropoff_longitude": {
+            "type": "number",
+            "maximum": 180.0,
+            "minimum": -180.0,
+            "title": "Dropoff Longitude",
+            "description": "Dropoff longitude"
+          },
+          "pickup_datetime": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Pickup Datetime",
+            "description": "Pickup timestamp ISO 8601"
+          },
+          "passenger_count": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Passenger Count",
+            "description": "Number of passengers"
+          },
+          "trip_distance_miles": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Trip Distance Miles",
+            "description": "Straight-line distance in miles"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "pickup_latitude",
+          "pickup_longitude",
+          "dropoff_latitude",
+          "dropoff_longitude",
+          "pickup_datetime",
+          "passenger_count",
+          "trip_distance_miles"
+        ],
+        "title": "FarePredictionRequest"
+      },
+      "FarePredictionResponse": {
+        "properties": {
+          "model_version": {
+            "type": "string",
+            "title": "Model Version",
+            "default": "v0.1.0-stub"
+          },
+          "base_fare": {
+            "type": "number",
+            "title": "Base Fare",
+            "default": 18.5
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency",
+            "default": "USD"
+          },
+          "confidence_score": {
+            "type": "number",
+            "title": "Confidence Score",
+            "default": 0.85
+          },
+          "is_stub": {
+            "type": "boolean",
+            "title": "Is Stub",
+            "default": true
+          },
+          "calculated_features": {
+            "$ref": "#/components/schemas/CalculatedFeatures"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "calculated_features"
+        ],
+        "title": "FarePredictionResponse"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "healthy"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "HealthResponse"
+      },
+      "ModelInfoResponse": {
+        "properties": {
+          "model_name": {
+            "type": "string",
+            "title": "Model Name",
+            "default": "fare_prediction_stub"
+          },
+          "active_version": {
+            "type": "string",
+            "title": "Active Version",
+            "default": "v0.1.0-stub"
+          },
+          "model_type": {
+            "type": "string",
+            "title": "Model Type",
+            "default": "heuristic_baseline"
+          },
+          "is_stub": {
+            "type": "boolean",
+            "title": "Is Stub",
+            "default": true
+          },
+          "supported_regions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Supported Regions",
+            "default": [
+              "Manhattan, NY"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ModelInfoResponse"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

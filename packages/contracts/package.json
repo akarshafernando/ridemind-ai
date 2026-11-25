@@ -1,0 +1,17 @@
+{
+  "name": "@ridemind/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -b",
+    "generate:contracts": "python3 ../../scripts/export-openapi.py && openapi-typescript openapi.json -o src/ml-contracts.ts && pnpm build"
+  },
+  "devDependencies": {
+    "@ridemind/tsconfig": "workspace:*",
+    "@types/node": "^22.10.2",
+    "openapi-typescript": "^7.6.1",
+    "typescript": "^5.7.2"
+  }
+}
