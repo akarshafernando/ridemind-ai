@@ -9,9 +9,12 @@ export interface DatabaseConfig {
 }
 
 export function createPgPool(config?: DatabaseConfig): Pool {
+  const envTimeout = process.env.DB_STATEMENT_TIMEOUT_MS
+    ? parseInt(process.env.DB_STATEMENT_TIMEOUT_MS, 10)
+    : 3000;
   const poolConfig: PoolConfig = {
     connectionString: config?.connectionString || process.env.DATABASE_URL,
-    statement_timeout: config?.statementTimeoutMs ?? 3000,
+    statement_timeout: config?.statementTimeoutMs ?? envTimeout,
   };
   return new Pool(poolConfig);
 }

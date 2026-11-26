@@ -7,7 +7,7 @@
     "dev": "echo 'Run host services'",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
-    "test:e2e": "echo 'Run E2E tests'",
+    "test:e2e": "pnpm --filter api test:e2e",
     "generate:contracts": "pnpm --filter @ridemind/contracts generate:contracts",
     "db:migrate": "pnpm --filter @ridemind/database prisma migrate deploy",
     "db:seed": "pnpm --filter @ridemind/database db:seed"

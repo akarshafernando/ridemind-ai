@@ -54,6 +54,7 @@ COPY --from=builder /app/apps/api/dist ./apps/api/dist
 # Copy generated Prisma client into production @prisma/client store
 COPY --from=builder /app/node_modules/.pnpm/@prisma+client@6.0.1_prisma@6.0.1/node_modules/.prisma /tmp/.prisma
 RUN PRISMA_CLIENT_DIR=$(find /app/node_modules/.pnpm -maxdepth 1 -type d -name "@prisma+client@*" | head -n 1) \
+    && rm -rf "${PRISMA_CLIENT_DIR}/node_modules/.prisma" \
     && cp -r /tmp/.prisma "${PRISMA_CLIENT_DIR}/node_modules/.prisma" \
     && rm -rf /tmp/.prisma
 
