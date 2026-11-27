@@ -88,3 +88,29 @@ When a review finds a new kind of gap, add one line here.
 
 ## Review prompt
 > Review against docs/standards/spec-checklist.md. Focus on failure modes, API contract, and data correctness first.
+
+
+
+### Additions to Spec Checklist
+
+**§1. Failure & recovery**
+
+- Graceful shutdown: define the order for stopping new requests, draining active HTTP/MCP requests, closing transports, outbound clients and database pools. Define a maximum drain timeout.
+- Retry ownership: for every operation, identify the retry owner (client, service or queue). Define whether retries can be nested and calculate the maximum total execution time across all retry layers.
+
+**§2. API contract**
+
+- Deterministic pagination: every paginated query must use deterministic ordering, including a unique tie-breaker. Define behaviour when records change between pages.
+
+**§3. Data & storage**
+
+- Numeric and database-driver mapping: specify how database numeric types map to application types, including precision, nullability, aggregate results and empty-set behaviour. Never assume the database driver returns JavaScript numbers.
+
+**§4. Cross-service contracts**
+
+- MCP transport lifecycle: for stateful protocols, define session creation, expiration, reconnect behaviour and recovery after server restart. For stateless protocols, explicitly state that sessions are not required.
+- MCP protocol error mapping: distinguish transport/HTTP errors, JSON-RPC protocol errors, MCP tool errors and application errors. Define how each maps to the caller's error model and retry policy.
+
+**§7. Ops & testing**
+
+- Authentication implementation: define missing, empty, malformed and incorrect credentials; development bypass rules; production startup behaviour; and safe token comparison.

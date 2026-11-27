@@ -13,7 +13,7 @@ To ensure alignment across all design and implementation artifacts, the delivery
 | Phase | Blueprint Name | Focus | Key Deliverables |
 |---|---|---|---|
 | **Phase 0** | **Repository and Local Foundation** *(This Document)* | **API Foundation** | Monorepo layout, Docker Compose (Postgres + Redis), NestJS API, BullMQ worker, stub ML service, 25k seed. |
-| **Phase 1** | **Data & MCP Domain Tools** | **Data + Tools** | Domain-specific MCP servers (Analytics, Mobility, Memory), PostGIS spatial queries, historical data access. |
+| **Phase 1** | **Data & MCP Domain Tools** | **Data + Tools** | Domain-specific MCP servers (Fare, Analytics, Mobility), PostGIS spatial queries, historical data access (Memory MCP deferred to Phase 3). |
 | **Phase 2** | **ADK Orchestrator & Specialist Agents** | **Multi-Agent Engine** | Google ADK TypeScript runtime, investigation state machine, orchestrator, specialist agents. |
 | **Phase 3** | **Memory & Guardrails** | **Memory Layers** | Long-term episodic/semantic memory, pgvector embeddings, procedural playbooks, injection defenses. |
 | **Phase 4** | **Fare ML Vertical Slice** | **Real ML & Analytics** | Real feature preprocessing, scikit-learn model training, FastAPI inference replacing stub. |
