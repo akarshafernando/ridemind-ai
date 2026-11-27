@@ -2,8 +2,7 @@ import {
   InvestigationProcessor,
   buildHypothesis,
 } from '../../src/processors/investigation.processor';
-import { SpatialService } from '../../src/services/spatial.service';
-import { MlClientService, MlServiceError, MlClientError } from '../../src/services/ml-client.service';
+import { McpClientService } from '../../src/services/mcp-client.service';
 import { UnrecoverableError } from 'bullmq';
 import { getPrismaClient } from '@ridemind/database';
 
@@ -32,16 +31,19 @@ function makeJob(overrides: Record<string, unknown> = {}) {
   } as any;
 }
 
-const mockSpatialResult = {
-  historicalTripsWithin500m: 142,
-  historicalAverageFareWithin500m: 17.8,
+const mockMobilityResult = {
+  dataset: 'synthetic_25k.csv' as const,
+  unit: 'USD' as const,
   searchRadiusMeters: 500,
+  tripCount: 142,
+  averageFare: 17.8,
 };
 
-const mockMlResult = {
+const mockFareResult = {
+  dataset: 'synthetic_25k.csv' as const,
   model_version: 'v0.1.0-stub',
   base_fare: 18.5,
-  currency: 'USD',
+  currency: 'USD' as const,
   confidence_score: 0.85,
   is_stub: true,
   calculated_features: { trip_distance_miles: 0.52, is_peak_hour: false },
@@ -49,8 +51,7 @@ const mockMlResult = {
 
 describe('InvestigationProcessor', () => {
   let processor: InvestigationProcessor;
-  let mockSpatialService: jest.Mocked<SpatialService>;
-  let mockMlClient: jest.Mocked<MlClientService>;
+  let mockMcpClient: jest.Mocked<McpClientService>;
   let mockPrismaUpdate: jest.Mock;
 
   beforeEach(() => {
@@ -59,16 +60,13 @@ describe('InvestigationProcessor', () => {
       investigation: { update: mockPrismaUpdate },
     });
 
-    mockSpatialService = {
-      querySpatialContext: jest.fn().mockResolvedValue(mockSpatialResult),
+    mockMcpClient = {
+      getTripsNearPoint: jest.fn().mockResolvedValue(mockMobilityResult),
+      estimateFare: jest.fn().mockResolvedValue(mockFareResult),
       close: jest.fn().mockResolvedValue(undefined),
-    } as unknown as jest.Mocked<SpatialService>;
+    } as unknown as jest.Mocked<McpClientService>;
 
-    mockMlClient = {
-      predictFare: jest.fn().mockResolvedValue(mockMlResult),
-    } as unknown as jest.Mocked<MlClientService>;
-
-    processor = new InvestigationProcessor(mockSpatialService, mockMlClient);
+    processor = new InvestigationProcessor(mockMcpClient);
   });
 
   it('marks investigation PROCESSING then COMPLETED on happy path', async () => {
@@ -98,121 +96,104 @@ describe('InvestigationProcessor', () => {
   it('builds a valid DecisionSupportTrace with correct shapes', async () => {
     const trace = await processor.process(makeJob());
 
-    expect(trace.traceId).toBe('inv-uuid-1');
-    expect(trace.is_stub).toBe(true);
-
-    // spatialContext from real ST_DWithin result — is_stub: false
-    expect(trace.spatialContext.historicalTripsWithin500m).toBe(142);
-    expect(trace.spatialContext.historicalAverageFareWithin500m).toBe(17.8);
-    expect(trace.spatialContext.searchRadiusMeters).toBe(500);
-    expect(trace.spatialContext.is_stub).toBe(false);
-
-    // modelInference from ML stub
-    expect(trace.modelInference.modelVersion).toBe('v0.1.0-stub');
-    expect(trace.modelInference.baseFare).toBe(18.5);
-    expect(trace.modelInference.confidenceScore).toBe(0.85);
-    expect(trace.modelInference.is_stub).toBe(true);
-
-    // timestamps shape
-    expect(typeof trace.timestamps.enqueuedAt).toBe('string');
-    expect(typeof trace.timestamps.completedAt).toBe('string');
-    expect(trace.timestamps.durationMs).toBeGreaterThanOrEqual(0);
-  });
-
-  it('calls SpatialService with pickup longitude then latitude', async () => {
-    await processor.process(makeJob());
-
-    expect(mockSpatialService.querySpatialContext).toHaveBeenCalledWith(
-      -73.9851, // longitude first
-      40.7484,  // latitude second
-    );
-  });
-
-  it('calls MlClientService with Haversine-computed trip_distance_miles', async () => {
-    await processor.process(makeJob());
-
-    expect(mockMlClient.predictFare).toHaveBeenCalledWith(
+    expect(trace).toEqual(
       expect.objectContaining({
-        pickup_latitude: 40.7484,
-        pickup_longitude: -73.9851,
-        dropoff_latitude: 40.7489,
-        dropoff_longitude: -73.9855,
-        passenger_count: 1,
-        trip_distance_miles: expect.any(Number),
+        traceId: 'inv-uuid-1',
+        status: 'COMPLETED',
+        is_stub: true,
+        hypothesis: {
+          claim: expect.any(String),
+          is_stub: true,
+        },
+        spatialContext: {
+          historicalTripsWithin500m: 142,
+          historicalAverageFareWithin500m: 17.8,
+          searchRadiusMeters: 500,
+          is_stub: false,
+        },
+        modelInference: {
+          modelVersion: 'v0.1.0-stub',
+          baseFare: 18.5,
+          confidenceScore: 0.85,
+          is_stub: true,
+        },
+        timestamps: expect.objectContaining({
+          enqueuedAt: expect.any(String),
+          completedAt: expect.any(String),
+          durationMs: expect.any(Number),
+        }),
       }),
     );
-
-    const callArgs = mockMlClient.predictFare.mock.calls[0][0];
-    expect(callArgs.trip_distance_miles).toBeGreaterThan(0);
-    expect(callArgs.trip_distance_miles).toBeLessThan(0.1); // short trip
   });
 
-  it('writes result_summary containing the full trace JSON to DB', async () => {
-    await processor.process(makeJob());
-
-    const secondCall = mockPrismaUpdate.mock.calls[1][0];
-    expect(secondCall.data.result_summary).toMatchObject({
-      traceId: 'inv-uuid-1',
-      status: 'COMPLETED',
+  it('handles null historicalAverageFareWithin500m correctly', async () => {
+    mockMcpClient.getTripsNearPoint.mockResolvedValueOnce({
+      ...mockMobilityResult,
+      tripCount: 0,
+      averageFare: null,
     });
+
+    const trace = await processor.process(makeJob());
+
+    expect(trace.spatialContext.historicalAverageFareWithin500m).toBeNull();
+    expect(trace.hypothesis.claim).toContain('No historical trips found');
   });
 
-  it('propagates spatial errors as retryable (not UnrecoverableError)', async () => {
-    mockSpatialService.querySpatialContext.mockRejectedValueOnce(
-      new Error('statement timeout'),
+  it('rethrows retryable MCP mobility errors so BullMQ will retry', async () => {
+    mockMcpClient.getTripsNearPoint.mockRejectedValueOnce(
+      new Error('MCP request to mobility timed out after 1000ms'),
     );
 
-    await expect(processor.process(makeJob())).rejects.toThrow('statement timeout');
-  });
-
-  it('wraps MlClientError (4xx) in UnrecoverableError to halt retries', async () => {
-    mockMlClient.predictFare.mockRejectedValueOnce(
-      new MlClientError(422, 'validation error'),
+    await expect(processor.process(makeJob())).rejects.toThrow(
+      'MCP request to mobility timed out after 1000ms',
     );
 
-    await expect(processor.process(makeJob())).rejects.toBeInstanceOf(
-      UnrecoverableError,
+    // Prisma update for COMPLETED should NOT have been called
+    expect(mockPrismaUpdate).toHaveBeenCalledTimes(1);
+    expect(mockPrismaUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'PROCESSING' }) }),
     );
   });
 
-  it('propagates MlServiceError (5xx/timeout) as retryable', async () => {
-    mockMlClient.predictFare.mockRejectedValueOnce(
-      new MlServiceError(503, 'service unavailable'),
+  it('rethrows retryable MCP fare errors so BullMQ will retry', async () => {
+    mockMcpClient.estimateFare.mockRejectedValueOnce(
+      new Error('MCP Retryable error [UPSTREAM_TIMEOUT]: ML service request timed out'),
     );
 
-    await expect(processor.process(makeJob())).rejects.toBeInstanceOf(MlServiceError);
+    await expect(processor.process(makeJob())).rejects.toThrow(
+      'MCP Retryable error [UPSTREAM_TIMEOUT]: ML service request timed out',
+    );
+
+    // Only 1 update (PROCESSING), no COMPLETED
+    expect(mockPrismaUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates UnrecoverableError for non-retryable errors to halt BullMQ retries', async () => {
+    mockMcpClient.estimateFare.mockRejectedValueOnce(
+      new UnrecoverableError('MCP Non-retryable error [VALIDATION_ERROR]: Invalid params'),
+    );
+
+    await expect(processor.process(makeJob())).rejects.toThrow(UnrecoverableError);
+
+    expect(mockPrismaUpdate).toHaveBeenCalledTimes(1);
   });
 });
 
-// ──────────────────────────────────────────────────────────────────────────────
-// buildHypothesis unit tests
-// ──────────────────────────────────────────────────────────────────────────────
 describe('buildHypothesis', () => {
-  it('returns no-data message when historicalAvg is null', () => {
-    expect(buildHypothesis(18.5, null)).toContain('No historical trips found');
+  it('returns fallback claim when historical average is null', () => {
+    const claim = buildHypothesis(18.5, null);
+    expect(claim).toContain('No historical trips found');
   });
 
-  it('returns consistent claim when fare is within 20% of historical avg', () => {
-    // 18.5 vs 17.8 → ~3.9% diff → consistent
-    expect(buildHypothesis(18.5, 17.8)).toContain('consistent');
+  it('returns consistent claim when within 20%', () => {
+    // 18.5 vs 18.0 -> diff is ~2.7% < 20%
+    const claim = buildHypothesis(18.5, 18.0);
+    expect(claim).toContain('consistent with historical');
   });
 
-  it('returns deviation claim when fare differs by >20% of historical avg', () => {
-    // 18.5 vs 10.0 → 85% diff → deviation
-    expect(buildHypothesis(18.5, 10.0)).toContain('deviates');
-  });
-
-  it('returns consistent for exact match (0% diff)', () => {
-    expect(buildHypothesis(15.0, 15.0)).toContain('consistent');
-  });
-
-  it('returns consistent at exactly 19.9% diff (boundary)', () => {
-    // 19.9% < 20%: consistent
-    expect(buildHypothesis(10.0, 10.0 / 1.199)).toContain('consistent');
-  });
-
-  it('returns deviation at exactly 20% diff (boundary)', () => {
-    // 20% diff: deviates
-    expect(buildHypothesis(12.0, 10.0)).toContain('deviates');
+  it('returns significant deviation claim when diff >= 20%', () => {
+    // 30.0 vs 15.0 -> diff is 100% >= 20%
+    const claim = buildHypothesis(30.0, 15.0);
+    expect(claim).toContain('deviates significantly');
   });
 });

@@ -1,32 +1,31 @@
-import { Job, UnrecoverableError } from 'bullmq';
+import { Job } from 'bullmq';
 import { getPrismaClient, PrismaClient } from '@ridemind/database';
-import { InvestigationJobPayload, DecisionSupportTrace } from '@ridemind/contracts';
-import { SpatialService } from '../services/spatial.service';
-import { MlClientService, MlServiceError, MlClientError } from '../services/ml-client.service';
-import { haversineDistanceMiles } from '../common/utils/haversine';
+import {
+  DecisionSupportTrace,
+  haversineDistanceMiles,
+  InvestigationJobPayload,
+} from '@ridemind/contracts';
+import { McpClientService } from '../services/mcp-client.service';
 
 /**
  * Processes a single investigation job dequeued from BullMQ.
  *
  * Steps:
  *  1. Mark investigation PROCESSING.
- *  2. Query PostGIS spatial context (ST_DWithin 500m).
+ *  2. Query mobility MCP (get_trips_near_point 500m).
  *  3. Compute Haversine straight-line distance.
- *  4. Call ML stub for fare prediction.
- *  5. Build DecisionSupportTrace.
+ *  4. Call fare MCP (estimate_fare).
+ *  5. Build DecisionSupportTrace (byte-for-byte compatible with Phase 0).
  *  6. Persist COMPLETED with result_summary.
  *
  * Error classification:
- *  - Spatial / ML 5xx / network timeout  → retryable (rethrow raw).
- *  - ML 4xx (bad payload)                → wrapped in UnrecoverableError to halt BullMQ retries.
+ *  - McpClientService maps non-retryable tool errors, 401, -32602, and schema mismatches to UnrecoverableError.
+ *  - Retryable tool errors, network failures, and timeouts are rethrown for BullMQ backoff.
  */
 export class InvestigationProcessor {
   private readonly prisma: PrismaClient;
 
-  constructor(
-    private readonly spatialService: SpatialService,
-    private readonly mlClient: MlClientService,
-  ) {
+  constructor(private readonly mcpClient: McpClientService) {
     this.prisma = getPrismaClient();
   }
 
@@ -52,18 +51,20 @@ export class InvestigationProcessor {
       data: { status: 'PROCESSING', started_at: new Date() },
     });
 
-    // ── 2. PostGIS spatial context ──────────────────────────────────────────
-    let spatialContext: Awaited<ReturnType<SpatialService['querySpatialContext']>>;
+    // ── 2. Mobility MCP spatial context ──────────────────────────────────────
+    let mobilityResponse: Awaited<ReturnType<McpClientService['getTripsNearPoint']>>;
     try {
-      spatialContext = await this.spatialService.querySpatialContext(
-        pickup_longitude,
-        pickup_latitude,
-      );
+      mobilityResponse = await this.mcpClient.getTripsNearPoint({
+        traceId,
+        longitude: pickup_longitude,
+        latitude: pickup_latitude,
+        radiusMeters: 500,
+        includeTrips: false,
+      });
     } catch (err: unknown) {
       console.error(
-        `[InvestigationProcessor] [traceId: ${traceId}] Spatial query failed: ${String(err)}`,
+        `[InvestigationProcessor] [traceId: ${traceId}] Mobility MCP query failed: ${String(err)}`,
       );
-      // DB statement timeout and connection errors are retryable
       throw err;
     }
 
@@ -75,10 +76,11 @@ export class InvestigationProcessor {
       dropoff_longitude,
     );
 
-    // ── 4. ML fare prediction ───────────────────────────────────────────────
-    let mlResponse: Awaited<ReturnType<MlClientService['predictFare']>>;
+    // ── 4. Fare MCP prediction ──────────────────────────────────────────────
+    let fareResponse: Awaited<ReturnType<McpClientService['estimateFare']>>;
     try {
-      mlResponse = await this.mlClient.predictFare({
+      fareResponse = await this.mcpClient.estimateFare({
+        traceId,
         pickup_latitude,
         pickup_longitude,
         dropoff_latitude,
@@ -88,24 +90,13 @@ export class InvestigationProcessor {
         trip_distance_miles: tripDistanceMiles,
       });
     } catch (err: unknown) {
-      if (err instanceof MlClientError) {
-        // 4xx — non-retryable: bad request shape; halt retries immediately
-        console.error(
-          `[InvestigationProcessor] [traceId: ${traceId}] Non-retryable ML client error (${err.statusCode}): ${err.message}`,
-        );
-        throw new UnrecoverableError(err.message);
-      }
-      if (err instanceof MlServiceError) {
-        // 5xx / timeout — retryable
-        console.warn(
-          `[InvestigationProcessor] [traceId: ${traceId}] Retryable ML service error: ${err.message}`,
-        );
-        throw err;
-      }
+      console.error(
+        `[InvestigationProcessor] [traceId: ${traceId}] Fare MCP estimate failed: ${String(err)}`,
+      );
       throw err;
     }
 
-    // ── 5. Build DecisionSupportTrace ───────────────────────────────────────
+    // ── 5. Build DecisionSupportTrace (Phase 0 byte-for-byte compatible) ────
     const enqueuedAt = job.timestamp
       ? new Date(job.timestamp).toISOString()
       : new Date().toISOString();
@@ -113,8 +104,8 @@ export class InvestigationProcessor {
     const durationMs = Date.now() - (job.timestamp ?? Date.now());
 
     const hypothesis = buildHypothesis(
-      mlResponse.base_fare,
-      spatialContext.historicalAverageFareWithin500m,
+      fareResponse.base_fare,
+      mobilityResponse.averageFare,
     );
 
     const trace: DecisionSupportTrace = {
@@ -126,16 +117,16 @@ export class InvestigationProcessor {
         is_stub: true,
       },
       spatialContext: {
-        historicalTripsWithin500m: spatialContext.historicalTripsWithin500m,
-        historicalAverageFareWithin500m: spatialContext.historicalAverageFareWithin500m,
-        searchRadiusMeters: spatialContext.searchRadiusMeters,
+        historicalTripsWithin500m: mobilityResponse.tripCount,
+        historicalAverageFareWithin500m: mobilityResponse.averageFare,
+        searchRadiusMeters: mobilityResponse.searchRadiusMeters,
         is_stub: false,
       },
       modelInference: {
-        modelVersion: mlResponse.model_version,
-        baseFare: mlResponse.base_fare,
-        confidenceScore: mlResponse.confidence_score,
-        is_stub: mlResponse.is_stub,
+        modelVersion: fareResponse.model_version,
+        baseFare: fareResponse.base_fare,
+        confidenceScore: fareResponse.confidence_score,
+        is_stub: fareResponse.is_stub,
       },
       timestamps: {
         enqueuedAt,

@@ -2,8 +2,7 @@ import 'reflect-metadata';
 import * as dotenv from 'dotenv';
 import { Worker } from 'bullmq';
 import { InvestigationProcessor } from './processors/investigation.processor';
-import { SpatialService } from './services/spatial.service';
-import { MlClientService } from './services/ml-client.service';
+import { McpClientService } from './services/mcp-client.service';
 import { QueueEventsListener } from './listeners/queue-events.listener';
 import { getPrismaClient } from '@ridemind/database';
 import { InvestigationJobPayload } from '@ridemind/contracts';
@@ -27,9 +26,8 @@ async function bootstrap() {
   const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
   const connection = parseRedisConnection(redisUrl);
 
-  const spatialService = new SpatialService();
-  const mlClient = new MlClientService();
-  const processor = new InvestigationProcessor(spatialService, mlClient);
+  const mcpClient = new McpClientService();
+  const processor = new InvestigationProcessor(mcpClient);
   const prisma = getPrismaClient();
 
   // ── Terminal failure listener (Step 4c) ─────────────────────────────────────
@@ -66,7 +64,7 @@ async function bootstrap() {
     console.log('[AgentWorker] Shutting down gracefully...');
     await worker.close();
     await failureListener.close();
-    await spatialService.close();
+    await mcpClient.close();
     process.exit(0);
   }
 
