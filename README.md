@@ -4,6 +4,8 @@
 
 RideMind AI is a distributed backend platform for evaluating urban mobility hypotheses, spatial trip density, and fare predictions. Phase 0 establishes the asynchronous investigation pipeline: an authenticated NestJS ingress API, a BullMQ/Redis job queue, an independent NestJS worker querying PostGIS spatial clusters, and a contract-first Python FastAPI ML service.
 
+> **Current Status:** Phase 0 runs end to end on **synthetic** seed data (`data/seeds/synthetic_25k.csv`). The real-data run using extracted NYC TLC trip records (`tlc_manhattan_sample_25k.csv`) is pending.
+
 ---
 
 ## Architecture (Phase 0)
@@ -40,9 +42,9 @@ flowchart TB
 | `apps/agent-worker` | `@ridemind/agent-worker` (NestJS) | BullMQ consumer, Haversine distance, PostGIS `ST_DWithin` spatial queries, ML HTTP client, `QueueEvents` terminal failure listener. |
 | `services/ml-service` | FastAPI (Python 3.11) | Contract-first ML stub (`/health`, `/models/info`, `/predict/fare`) with env-driven failure simulation (`ENABLE_TEST_TOGGLES`). |
 | `packages/contracts` | `@ridemind/contracts` | TypeScript interfaces generated from FastAPI OpenAPI (`openapi-typescript`) + BullMQ job & `DecisionSupportTrace` contracts. |
-| `packages/database` | `@ridemind/database` | Prisma 6.0.1 schema, PostGIS/pgvector migrations, `pg` pool with `DB_STATEMENT_TIMEOUT_MS`, idempotent 25k-row CSV seeder. |
+| `packages/database` | `@ridemind/database` | Prisma 6.0.1 schema, PostGIS/pgvector migrations, `pg` pool with `DB_STATEMENT_TIMEOUT_MS`, idempotent 25k-row CSV seeder (`SEED_CSV`). |
 | `packages/tsconfig` | `@ridemind/tsconfig` | Shared base and NestJS TypeScript configurations. |
-| `data/seeds` | NYC TLC Sample | Pre-filtered 25,000-trip Manhattan sample (`tlc_manhattan_sample_25k.csv`, `seed=42`). |
+| `data/seeds` | Seed Data | Generated 25,000-row synthetic test dataset (`synthetic_25k.csv`). Real NYC TLC extraction via `scripts/extract-seed.py` is pending (see `data/seeds/README.md`). |
 
 ---
 
@@ -57,8 +59,9 @@ cp .env.example .env
 docker compose --profile demo up --build
 ```
 
-- `migrate-seed` automatically runs `prisma migrate deploy` and idempotently seeds 25,000 Manhattan trips, then exits with code `0`.
+- `migrate-seed` automatically runs `prisma migrate deploy` and idempotently seeds 25,000 synthetic trips (from `SEED_CSV`, defaulting to `data/seeds/synthetic_25k.csv`), then exits with code `0`.
 - `api` is exposed on `http://localhost:3000` and `ml-service` on `http://localhost:8000`.
+- **Port `5432` already in use?** Set `POSTGRES_PORT` in `.env` **and** update the matching port in `DATABASE_URL` (e.g., `POSTGRES_PORT=5434` and `localhost:5434`).
 
 ### Option 2: Host-Based Local Development
 
@@ -175,7 +178,7 @@ pnpm test:e2e
 
 | Phase | Milestone | Focus | Status |
 |---|---|---|---|
-| **Phase 0** | **Repository & Local Foundation** | Monorepo, Docker Compose, PostGIS + 25k seed, NestJS API, BullMQ worker, FastAPI ML stub, E2E failure suite | **Complete** |
+| **Phase 0** | **Repository & Local Foundation** | Monorepo, Docker Compose, PostGIS + synthetic 25k seed, NestJS API, BullMQ worker, FastAPI ML stub, E2E failure suite | **Synthetic Baseline (Real-data run pending)** |
 | **Phase 1** | **Data & MCP Domain Tools** | Domain MCP servers (Analytics, Mobility, Memory), spatial queries, historical data access | Planned |
 | **Phase 2** | **ADK Orchestrator & Specialist Agents** | Google ADK TypeScript runtime, investigation state machine, specialist agents | Planned |
 | **Phase 3** | **Memory & Guardrails** | Long-term episodic/semantic memory, pgvector embeddings, procedural playbooks, injection defenses | Planned |

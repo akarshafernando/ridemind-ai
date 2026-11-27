@@ -42,6 +42,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-ridemind}:${POSTGRES_PASSWORD:-ridemind_local_password}@postgres:5432/${POSTGRES_DB:-ridemind}?schema=public
+      SEED_CSV: ${SEED_CSV:-data/seeds/synthetic_25k.csv}
     depends_on:
       postgres: { condition: service_healthy }
     restart: "no"

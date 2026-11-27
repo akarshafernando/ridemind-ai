@@ -22,7 +22,7 @@ RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store \
 
 COPY packages/tsconfig ./packages/tsconfig
 COPY packages/database ./packages/database
-COPY data/seeds/tlc_manhattan_sample_25k.csv ./data/seeds/tlc_manhattan_sample_25k.csv
+COPY data/seeds/synthetic_25k.csv ./data/seeds/synthetic_25k.csv
 
 RUN pnpm --filter @ridemind/database exec prisma generate \
     && pnpm --filter @ridemind/database build

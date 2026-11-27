@@ -29,8 +29,12 @@ export async function seedTrips(options?: SeedOptions): Promise<{ inserted: numb
   const force = options?.force ?? process.argv.includes('--force');
   const batchSize = options?.batchSize ?? 1000;
 
-  const defaultCsvPath = path.resolve(__dirname, '../../../data/seeds/tlc_manhattan_sample_25k.csv');
-  const csvPath = options?.csvPath ?? defaultCsvPath;
+  const repoRoot = path.resolve(__dirname, '../../..');
+  const defaultCsvPath = path.resolve(repoRoot, 'data/seeds/synthetic_25k.csv');
+  const envCsvPath = process.env.SEED_CSV
+    ? path.resolve(repoRoot, process.env.SEED_CSV)
+    : undefined;
+  const csvPath = options?.csvPath ?? envCsvPath ?? defaultCsvPath;
 
   try {
     // 1. Check existing row count for idempotency

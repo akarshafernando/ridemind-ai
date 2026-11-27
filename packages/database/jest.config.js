@@ -6,6 +6,11 @@ module.exports = {
   rootDir: path.resolve(__dirname),
   testMatch: ['<rootDir>/test/**/*.spec.ts'],
   transform: {
-    '^.+\\.tsx?$': ['ts-jest', { tsconfig: path.resolve(__dirname, 'tsconfig.json') }],
+    '^.+\\.tsx?$': [
+      'ts-jest',
+      {
+        tsconfig: path.resolve(__dirname, 'tsconfig.json'),
+      },
+    ],
   },
 };

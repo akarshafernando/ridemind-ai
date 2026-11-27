@@ -2,15 +2,48 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Pool } from 'pg';
 import { seedTrips } from '../src/seed';
-import { createPgPool } from '../src/index';
+import { assertSafeTestDatabase, createPgPool } from '../src/index';
+
+function loadRepoEnv(): void {
+  const envPath = path.resolve(__dirname, '../../../.env');
+  if (!fs.existsSync(envPath)) return;
+  for (const rawLine of fs.readFileSync(envPath, 'utf-8').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eqIdx = line.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = line.slice(0, eqIdx).trim();
+    const val = line.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+    if (!(key in process.env)) {
+      process.env[key] = val;
+    }
+  }
+}
+
+loadRepoEnv();
+
+describe('Database Seeding Unit', () => {
+  it('exports seedTrips function for parameterized batch SQL seeding', () => {
+    expect(seedTrips).toBeDefined();
+    expect(typeof seedTrips).toBe('function');
+  });
+});
 
 describe('Database Seeding Integration', () => {
   let pool: Pool;
   const testCsvPath = path.resolve(__dirname, 'fixtures/test_sample_100.csv');
 
   beforeAll(async () => {
-    // Connect to test/dev database if available
     pool = createPgPool();
+    try {
+      await pool.query('SELECT 1');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Postgres is not reachable during database tests (${message}). Start Postgres and ensure DATABASE_URL is configured.`,
+      );
+    }
+    await assertSafeTestDatabase(pool);
   });
 
   afterAll(async () => {
@@ -19,44 +52,22 @@ describe('Database Seeding Integration', () => {
     }
   });
 
-  it('generates parameterized batch SQL and checks idempotency logic', async () => {
-    // Unit/Logic verification that seedTrips behaves predictably
-    expect(seedTrips).toBeDefined();
-    expect(typeof seedTrips).toBe('function');
-  });
+  it('verifies idempotent behavior on empty/seeded table', async () => {
+    await pool.query('SELECT COUNT(*)::int FROM trips');
 
-  describe('When DB is reachable', () => {
-    let dbAvailable = false;
+    if (fs.existsSync(testCsvPath)) {
+      const firstRun = await seedTrips({ pool, csvPath: testCsvPath, force: true });
+      expect(firstRun.skipped).toBe(false);
 
-    beforeAll(async () => {
-      try {
-        await pool.query('SELECT 1');
-        dbAvailable = true;
-      } catch (e) {
-        dbAvailable = false;
-        console.warn('Postgres not reachable during test run, skipping live DB checks');
-      }
-    });
+      const countRes = await pool.query<{ count: string }>(
+        'SELECT COUNT(*)::int AS count FROM trips',
+      );
+      expect(parseInt(countRes.rows[0].count, 10)).toBeGreaterThan(0);
 
-    it('verifies idempotent behavior on empty/seeded table', async () => {
-      if (!dbAvailable) return;
-
-      // Ensure table exists
-      await pool.query('SELECT COUNT(*)::int FROM trips');
-
-      // Test seed with test fixture
-      if (fs.existsSync(testCsvPath)) {
-        const firstRun = await seedTrips({ pool, csvPath: testCsvPath, force: true });
-        expect(firstRun.skipped).toBe(false);
-
-        const countRes = await pool.query<{ count: string }>('SELECT COUNT(*)::int AS count FROM trips');
-        expect(parseInt(countRes.rows[0].count, 10)).toBeGreaterThan(0);
-
-        // Second run without force must skip
-        const secondRun = await seedTrips({ pool, csvPath: testCsvPath, force: false });
-        expect(secondRun.skipped).toBe(true);
-        expect(secondRun.inserted).toBe(0);
-      }
-    });
+      // Second run without force must skip
+      const secondRun = await seedTrips({ pool, csvPath: testCsvPath, force: false });
+      expect(secondRun.skipped).toBe(true);
+      expect(secondRun.inserted).toBe(0);
+    }
   });
 });

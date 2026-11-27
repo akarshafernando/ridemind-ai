@@ -1,0 +1,12 @@
+## docs/designs/SITEMAP.md
+
+No drift detected.
+
+## docs/designs/phase-0-foundation.md
+
+- **Seed dataset & Step 0 Data Gate (`data/seeds/tlc_manhattan_sample_25k.csv` vs. `data/seeds/synthetic_25k.csv`):** Sections 4.1, 5.3, 6.2, Step 0, and Step 4d state that `data/seeds/tlc_manhattan_sample_25k.csv` (~2.4MB, sampled from `yellow_tripdata_2015-01.csv`) is committed to version control and used by `packages/database/src/seed.ts` and `packages/database/Dockerfile`. In reality, `data/seeds/tlc_manhattan_sample_25k.csv` does not exist, `data/raw/yellow_tripdata_2015-01.csv` is a 263-byte placeholder, and the committed dataset is `data/seeds/synthetic_25k.csv` (~3.2MB generated synthetic data), with `data/seeds/README.md` added to document the distinction.
+- **Configurable `SEED_CSV` not documented in design:** `packages/database/src/seed.ts`, `.env.example`, `docker-compose.yml` (`migrate-seed`), and `packages/database/Dockerfile` use `SEED_CSV` (defaulting to `data/seeds/synthetic_25k.csv`); `SEED_CSV` is absent from Section 5.9 (`.env.example` and `docker-compose.yml` snippets) and Step 2/4d.
+- **Prisma `binaryTargets` divergence:** Section 5.3 defines `generator client` in `packages/database/prisma/schema.prisma` with only `provider` and `previewFeatures = ["typedSql"]`. The actual schema also sets `binaryTargets = ["native", "debian-openssl-3.0.x"]` to support Node 22 Bookworm runner containers.
+- **Test DB safety guard (`assertSafeTestDatabase`) undocumented:** `packages/database/src/index.ts` exports `assertSafeTestDatabase(pool)` (verifying `current_database() === 'ridemind'` and existence of `trips` and `investigations`), which is invoked by `packages/database/test/seed.spec.ts` and `apps/api/test/investigations.e2e-spec.ts`. This helper and guard are not mentioned in Step 2 or Step 5.
+- **Step 2 seed test scope (`packages/database/test/seed.spec.ts`):** Step 2 states that `seed.spec.ts` verifies 25,000 rows inserted with valid PostGIS geometry. In reality, `seed.spec.ts` seeds from `test/fixtures/test_sample_100.csv` (210 rows) rather than the 25,000-row CSV.
+- **Undocumented `@nestjs/common` dependency in `apps/agent-worker`:** `apps/agent-worker/src/services/ml-client.service.ts` imports `Injectable` and `Logger` from `@nestjs/common` and `apps/agent-worker/package.json` declares `@nestjs/common` as a runtime dependency, which is not reflected in Step 4b's `apps/agent-worker/package.json` description.

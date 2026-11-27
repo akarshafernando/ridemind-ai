@@ -5,7 +5,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { Worker } from 'bullmq';
-import { getPrismaClient, PrismaClient } from '@ridemind/database';
+import { assertSafeTestDatabase, createPgPool, getPrismaClient, PrismaClient } from '@ridemind/database';
 import { InvestigationJobPayload } from '@ridemind/contracts';
 import { AppModule } from '../src/app.module';
 import { ZodValidationFilter } from '../src/common/filters/zod-validation.filter';
@@ -132,6 +132,13 @@ describe('Investigations E2E (API + Worker + PostGIS + Redis + ML Stub)', () => 
   };
 
   beforeAll(async () => {
+    const guardPool = createPgPool();
+    try {
+      await assertSafeTestDatabase(guardPool);
+    } finally {
+      await guardPool.end();
+    }
+
     mlProcess = await startMlStub({
       ENABLE_TEST_TOGGLES: 'false',
       SIMULATE_FAILURE: '',

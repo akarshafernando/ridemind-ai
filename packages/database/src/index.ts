@@ -31,3 +31,32 @@ export function getPrismaClient(): PrismaClient {
   }
   return prismaInstance;
 }
+
+/**
+ * Safety guard for integration/E2E tests: aborts unless current_database()
+ * is 'ridemind' and both 'trips' and 'investigations' tables exist.
+ */
+export async function assertSafeTestDatabase(pool: Pool): Promise<void> {
+  const dbRes = await pool.query<{ current_database: string }>(
+    'SELECT current_database()',
+  );
+  const dbName = dbRes.rows[0]?.current_database;
+  if (dbName !== 'ridemind') {
+    throw new Error(
+      `Safety guard aborted: expected current_database() to be 'ridemind', got '${dbName ?? 'unknown'}'.`,
+    );
+  }
+
+  const tablesRes = await pool.query<{
+    trips_table: string | null;
+    investigations_table: string | null;
+  }>(
+    "SELECT to_regclass('public.trips')::text AS trips_table, to_regclass('public.investigations')::text AS investigations_table",
+  );
+  const { trips_table, investigations_table } = tablesRes.rows[0] ?? {};
+  if (!trips_table || !investigations_table) {
+    throw new Error(
+      `Safety guard aborted: required tables missing in 'ridemind' (trips=${trips_table ?? 'null'}, investigations=${investigations_table ?? 'null'}).`,
+    );
+  }
+}
