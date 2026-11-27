@@ -24,7 +24,7 @@ export interface SeedOptions {
 }
 
 export async function seedTrips(options?: SeedOptions): Promise<{ inserted: number; skipped: boolean }> {
-  const pool = options?.pool ?? createPgPool();
+  const pool = options?.pool ?? createPgPool({ statementTimeoutMs: 0 });
   const shouldClosePool = !options?.pool;
   const force = options?.force ?? process.argv.includes('--force');
   const batchSize = options?.batchSize ?? 1000;
@@ -52,7 +52,11 @@ export async function seedTrips(options?: SeedOptions): Promise<{ inserted: numb
     }
 
     if (!fs.existsSync(csvPath)) {
-      throw new Error(`Seed CSV file not found at: ${csvPath}`);
+      throw new Error(
+        `data/seeds/synthetic_25k.csv not found.\n` +
+          `Place the seed CSV at data/seeds/synthetic_25k.csv and re-run: pnpm db:seed\n` +
+          `See README.md for download instructions.`,
+      );
     }
 
     const fileStream = fs.createReadStream(csvPath, { encoding: 'utf-8' });

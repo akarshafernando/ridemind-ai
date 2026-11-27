@@ -6,15 +6,24 @@ export * from '@prisma/client';
 export interface DatabaseConfig {
   connectionString?: string;
   statementTimeoutMs?: number;
+  max?: number;
+  connectionTimeoutMillis?: number;
+  idleTimeoutMillis?: number;
 }
 
 export function createPgPool(config?: DatabaseConfig): Pool {
   const envTimeout = process.env.DB_STATEMENT_TIMEOUT_MS
     ? parseInt(process.env.DB_STATEMENT_TIMEOUT_MS, 10)
     : 3000;
+  const envMax = process.env.DB_POOL_MAX
+    ? parseInt(process.env.DB_POOL_MAX, 10)
+    : 5;
   const poolConfig: PoolConfig = {
     connectionString: config?.connectionString || process.env.DATABASE_URL,
     statement_timeout: config?.statementTimeoutMs ?? envTimeout,
+    max: config?.max ?? envMax,
+    connectionTimeoutMillis: config?.connectionTimeoutMillis ?? 2000,
+    idleTimeoutMillis: config?.idleTimeoutMillis ?? 30000,
   };
   return new Pool(poolConfig);
 }

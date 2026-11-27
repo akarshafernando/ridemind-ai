@@ -6,12 +6,19 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc -b",
+    "test": "jest",
     "generate:contracts": "python3 ../../scripts/export-openapi.py && openapi-typescript openapi.json -o src/ml-contracts.ts && pnpm build"
+  },
+  "dependencies": {
+    "zod": "^3.24.1"
   },
   "devDependencies": {
     "@ridemind/tsconfig": "workspace:*",
+    "@types/jest": "^29.5.14",
     "@types/node": "^22.10.2",
+    "jest": "^29.7.0",
     "openapi-typescript": "^7.6.1",
+    "ts-jest": "^29.2.5",
     "typescript": "^5.7.2"
   }
 }
