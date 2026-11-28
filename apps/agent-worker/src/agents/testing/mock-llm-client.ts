@@ -5,6 +5,11 @@ export interface MockToolCall {
   args: Record<string, unknown>;
 }
 
+export interface MockToolResponse {
+  name: string;
+  response: unknown;
+}
+
 export interface MockLlmTurn {
   toolCalls?: MockToolCall[];
   text?: string;
@@ -12,9 +17,19 @@ export interface MockLlmTurn {
   totalTokens?: number;
 }
 
+export interface MockLlmTurnContext {
+  turnIndex: number;
+  request: LlmRequest;
+  toolResponses: MockToolResponse[];
+}
+
+export type MockLlmTurnSource =
+  | MockLlmTurn
+  | ((context: MockLlmTurnContext) => MockLlmTurn);
+
 export interface MockLlmScript {
   model?: string;
-  turns: MockLlmTurn[];
+  turns: MockLlmTurnSource[];
 }
 
 /**
@@ -23,12 +38,14 @@ export interface MockLlmScript {
  *
  * Turn selection is based on how many model-authored contents ADK has already
  * placed in the request, so a script can model the exact tool-call → tool-result
- * → final-answer loop without a live Gemini key or network access.
+ * → final-answer loop without a live Gemini key or network access. A turn may
+ * be a function when it needs to derive arguments from the preceding tool
+ * result (for example pricing's estimate → anomaly chain).
  */
 export class MockLlmClient extends BaseLlm {
   static readonly supportedModels: Array<string | RegExp> = [/^mock-/];
 
-  private readonly turns: MockLlmTurn[];
+  private readonly turns: MockLlmTurnSource[];
   private callCount = 0;
   private totalTokensUsed = 0;
 
@@ -53,13 +70,20 @@ export class MockLlmClient extends BaseLlm {
   ): AsyncGenerator<LlmResponse, void> {
     const turnIndex = llmRequest.contents.filter((content) => content.role === 'model')
       .length;
-    const turn = this.turns[turnIndex];
-    if (!turn) {
+    const source = this.turns[turnIndex];
+    if (!source) {
       throw new Error(
         `MockLlmClient script exhausted after ${this.turns.length} turn(s); ` +
           `ADK requested turn ${turnIndex + 1}`,
       );
     }
+
+    const context: MockLlmTurnContext = {
+      turnIndex,
+      request: llmRequest,
+      toolResponses: extractToolResponses(llmRequest),
+    };
+    const turn = typeof source === 'function' ? source(context) : source;
 
     this.callCount += 1;
     const tokens =
@@ -106,4 +130,19 @@ export class MockLlmClient extends BaseLlm {
   async connect(): Promise<never> {
     throw new Error('MockLlmClient does not support live connections');
   }
+}
+
+function extractToolResponses(llmRequest: LlmRequest): MockToolResponse[] {
+  const responses: MockToolResponse[] = [];
+  for (const content of llmRequest.contents ?? []) {
+    for (const part of content.parts ?? []) {
+      if (part.functionResponse?.name) {
+        responses.push({
+          name: part.functionResponse.name,
+          response: part.functionResponse.response,
+        });
+      }
+    }
+  }
+  return responses;
 }
