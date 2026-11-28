@@ -9,3 +9,8 @@ allowBuilds:
   '@prisma/engines': true
   msgpackr-extract: true
   prisma: true
+  # ADK transitive dependencies: no build step is required for our usage.
+  '@google/genai': false
+  cpu-features: false
+  protobufjs: false
+  ssh2: false
