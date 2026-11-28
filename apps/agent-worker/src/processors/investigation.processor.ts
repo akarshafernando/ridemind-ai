@@ -1,46 +1,52 @@
 import { Job } from 'bullmq';
 import { getPrismaClient, PrismaClient } from '@ridemind/database';
 import {
-  DecisionSupportTrace,
-  haversineDistanceMiles,
+  DecisionSupportTraceV2,
   InvestigationJobPayload,
 } from '@ridemind/contracts';
 import { McpClientService } from '../services/mcp-client.service';
+import {
+  InvestigationOrchestrator,
+  InvestigationOrchestratorOptions,
+} from '../agents/orchestrator';
 
 /**
  * Processes a single investigation job dequeued from BullMQ.
  *
+ * In Phase 2, this delegates the entire investigation lifecycle to the
+ * Google ADK InvestigationOrchestrator, which coordinates the specialist
+ * agents (Mobility, Analytics, Pricing) and emits a non-stub
+ * DecisionSupportTraceV2 with verifiable evidence links.
+ *
  * Steps:
  *  1. Mark investigation PROCESSING.
- *  2. Query mobility MCP (get_trips_near_point 500m).
- *  3. Compute Haversine straight-line distance.
- *  4. Call fare MCP (estimate_fare).
- *  5. Build DecisionSupportTrace (byte-for-byte compatible with Phase 0).
- *  6. Persist COMPLETED with result_summary.
+ *  2. Delegate to InvestigationOrchestrator (PLANNING -> GATHERING_EVIDENCE -> SYNTHESIZING -> COMPLETED).
+ *  3. Persist COMPLETED with result_summary.
  *
  * Error classification:
- *  - McpClientService maps non-retryable tool errors, 401, -32602, and schema mismatches to UnrecoverableError.
- *  - Retryable tool errors, network failures, and timeouts are rethrown for BullMQ backoff.
+ *  - UnrecoverableError and non-retryable failures halt BullMQ retries immediately.
+ *  - Retryable network failures, timeouts, and MCP 5xx errors rethrow for BullMQ backoff.
  */
 export class InvestigationProcessor {
   private readonly prisma: PrismaClient;
+  private readonly orchestrator: InvestigationOrchestrator;
 
-  constructor(private readonly mcpClient: McpClientService) {
+  constructor(
+    private readonly mcpClient: McpClientService,
+    orchestratorOptions?: InvestigationOrchestratorOptions,
+  ) {
     this.prisma = getPrismaClient();
+    this.orchestrator = new InvestigationOrchestrator(
+      this.mcpClient,
+      orchestratorOptions,
+    );
   }
 
-  async process(job: Job<InvestigationJobPayload>): Promise<DecisionSupportTrace> {
-    const {
-      investigationId,
-      pickup_latitude,
-      pickup_longitude,
-      dropoff_latitude,
-      dropoff_longitude,
-      pickup_datetime,
-      passenger_count,
-    } = job.data;
-
+  async process(job: Job<InvestigationJobPayload>): Promise<DecisionSupportTraceV2> {
+    const payload = job.data;
+    const { investigationId } = payload;
     const traceId = investigationId;
+
     console.log(
       `[InvestigationProcessor] Processing job ${job.id} [traceId: ${traceId}] attempt ${job.attemptsMade + 1}`,
     );
@@ -51,91 +57,24 @@ export class InvestigationProcessor {
       data: { status: 'PROCESSING', started_at: new Date() },
     });
 
-    // ── 2. Mobility MCP spatial context ──────────────────────────────────────
-    let mobilityResponse: Awaited<ReturnType<McpClientService['getTripsNearPoint']>>;
+    // ── 2. Run ADK Orchestrator ─────────────────────────────────────────────
+    let result: Awaited<ReturnType<InvestigationOrchestrator['execute']>>;
     try {
-      mobilityResponse = await this.mcpClient.getTripsNearPoint({
-        traceId,
-        longitude: pickup_longitude,
-        latitude: pickup_latitude,
-        radiusMeters: 500,
-        includeTrips: false,
-      });
+      const enqueuedAt = job.timestamp
+        ? new Date(job.timestamp).toISOString()
+        : new Date().toISOString();
+
+      result = await this.orchestrator.execute(payload, { enqueuedAt });
     } catch (err: unknown) {
       console.error(
-        `[InvestigationProcessor] [traceId: ${traceId}] Mobility MCP query failed: ${String(err)}`,
+        `[InvestigationProcessor] [traceId: ${traceId}] Orchestration failed: ${String(err)}`,
       );
       throw err;
     }
 
-    // ── 3. Haversine distance ───────────────────────────────────────────────
-    const tripDistanceMiles = haversineDistanceMiles(
-      pickup_latitude,
-      pickup_longitude,
-      dropoff_latitude,
-      dropoff_longitude,
-    );
+    const { trace } = result;
 
-    // ── 4. Fare MCP prediction ──────────────────────────────────────────────
-    let fareResponse: Awaited<ReturnType<McpClientService['estimateFare']>>;
-    try {
-      fareResponse = await this.mcpClient.estimateFare({
-        traceId,
-        pickup_latitude,
-        pickup_longitude,
-        dropoff_latitude,
-        dropoff_longitude,
-        pickup_datetime,
-        passenger_count,
-        trip_distance_miles: tripDistanceMiles,
-      });
-    } catch (err: unknown) {
-      console.error(
-        `[InvestigationProcessor] [traceId: ${traceId}] Fare MCP estimate failed: ${String(err)}`,
-      );
-      throw err;
-    }
-
-    // ── 5. Build DecisionSupportTrace (Phase 0 byte-for-byte compatible) ────
-    const enqueuedAt = job.timestamp
-      ? new Date(job.timestamp).toISOString()
-      : new Date().toISOString();
-    const completedAt = new Date().toISOString();
-    const durationMs = Date.now() - (job.timestamp ?? Date.now());
-
-    const hypothesis = buildHypothesis(
-      fareResponse.base_fare,
-      mobilityResponse.averageFare,
-    );
-
-    const trace: DecisionSupportTrace = {
-      traceId,
-      status: 'COMPLETED',
-      is_stub: true,
-      hypothesis: {
-        claim: hypothesis,
-        is_stub: true,
-      },
-      spatialContext: {
-        historicalTripsWithin500m: mobilityResponse.tripCount,
-        historicalAverageFareWithin500m: mobilityResponse.averageFare,
-        searchRadiusMeters: mobilityResponse.searchRadiusMeters,
-        is_stub: false,
-      },
-      modelInference: {
-        modelVersion: fareResponse.model_version,
-        baseFare: fareResponse.base_fare,
-        confidenceScore: fareResponse.confidence_score,
-        is_stub: fareResponse.is_stub,
-      },
-      timestamps: {
-        enqueuedAt,
-        completedAt,
-        durationMs,
-      },
-    };
-
-    // ── 6. Persist COMPLETED ────────────────────────────────────────────────
+    // ── 3. Persist COMPLETED ────────────────────────────────────────────────
     await this.prisma.investigation.update({
       where: { id: investigationId },
       data: {
@@ -148,22 +87,4 @@ export class InvestigationProcessor {
     console.log(`[InvestigationProcessor] [traceId: ${traceId}] Investigation COMPLETED`);
     return trace;
   }
-}
-
-/**
- * Derives a hypothesis claim comparing the ML fare to the historical 500m average.
- * Exported for unit-testing hypothesis logic in isolation.
- */
-export function buildHypothesis(
-  baseFare: number,
-  historicalAvg: number | null,
-): string {
-  if (historicalAvg === null) {
-    return 'No historical trips found within 500m; fare estimate based on model heuristic only.';
-  }
-  const diff = Math.abs(baseFare - historicalAvg) / historicalAvg;
-  if (diff < 0.2) {
-    return 'Estimated fare is consistent with historical 500m cluster average.';
-  }
-  return 'Estimated fare deviates significantly from historical 500m cluster average.';
 }

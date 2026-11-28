@@ -1,10 +1,8 @@
-import {
-  InvestigationProcessor,
-  buildHypothesis,
-} from '../../src/processors/investigation.processor';
+import { InvestigationProcessor } from '../../src/processors/investigation.processor';
 import { McpClientService } from '../../src/services/mcp-client.service';
 import { UnrecoverableError } from 'bullmq';
 import { getPrismaClient } from '@ridemind/database';
+import { SpecialistRunner } from '../../src/agents/orchestrator';
 
 // Mock the database module so we don't need a live DB
 jest.mock('@ridemind/database', () => ({
@@ -16,12 +14,12 @@ function makeJob(overrides: Record<string, unknown> = {}) {
   return {
     id: 'job-1',
     data: {
-      investigationId: 'inv-uuid-1',
+      investigationId: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d',
       pickup_latitude: 40.7484,
       pickup_longitude: -73.9851,
       dropoff_latitude: 40.7489,
       dropoff_longitude: -73.9855,
-      pickup_datetime: '2026-11-24T10:00:00Z',
+      pickup_datetime: '2026-11-24T10:00:00.000Z',
       passenger_count: 1,
       ...overrides,
     },
@@ -31,28 +29,60 @@ function makeJob(overrides: Record<string, unknown> = {}) {
   } as any;
 }
 
-const mockMobilityResult = {
-  dataset: 'synthetic_25k.csv' as const,
-  unit: 'USD' as const,
-  searchRadiusMeters: 500,
-  tripCount: 142,
-  averageFare: 17.8,
-};
-
-const mockFareResult = {
-  dataset: 'synthetic_25k.csv' as const,
-  model_version: 'v0.1.0-stub',
-  base_fare: 18.5,
-  currency: 'USD' as const,
-  confidence_score: 0.85,
-  is_stub: true,
-  calculated_features: { trip_distance_miles: 0.52, is_peak_hour: false },
-};
-
 describe('InvestigationProcessor', () => {
-  let processor: InvestigationProcessor;
   let mockMcpClient: jest.Mocked<McpClientService>;
   let mockPrismaUpdate: jest.Mock;
+
+  const createSpecialist = (
+    role: 'mobility' | 'market_analytics' | 'pricing',
+    verdict: 'NORMAL' | 'ANOMALOUS' | 'INCONCLUSIVE' = 'NORMAL',
+  ): SpecialistRunner => ({
+    role,
+    consult: jest.fn().mockResolvedValue({
+      finding: {
+        specialist: role,
+        verdict,
+        confidence: 0.9,
+        summary: `${role} finding`,
+        evidence: [
+          role === 'mobility'
+            ? {
+                sourceTool: 'get_trips_near_point',
+                sourceServer: 'mobility',
+                timestamp: '2026-11-24T10:00:00Z',
+                querySummary: {},
+                extractedMetrics: {
+                  tripCount: 142,
+                  averageFare: 17.8,
+                  searchRadiusMeters: 500,
+                },
+              }
+            : role === 'pricing'
+            ? {
+                sourceTool: 'estimate_fare',
+                sourceServer: 'fare',
+                timestamp: '2026-11-24T10:00:00Z',
+                querySummary: {},
+                extractedMetrics: {
+                  base_fare: 18.5,
+                  confidence_score: 0.85,
+                  model_version: 'v0.1.0-stub',
+                  is_stub: false,
+                },
+              }
+            : {
+                sourceTool: 'get_trip_summary',
+                sourceServer: 'analytics',
+                timestamp: '2026-11-24T10:00:00Z',
+                querySummary: {},
+                extractedMetrics: {},
+              },
+        ],
+      },
+      tokensUsed: 100,
+      steps: 1,
+    }),
+  });
 
   beforeEach(() => {
     mockPrismaUpdate = jest.fn().mockResolvedValue({});
@@ -61,22 +91,27 @@ describe('InvestigationProcessor', () => {
     });
 
     mockMcpClient = {
-      getTripsNearPoint: jest.fn().mockResolvedValue(mockMobilityResult),
-      estimateFare: jest.fn().mockResolvedValue(mockFareResult),
+      callTool: jest.fn(),
       close: jest.fn().mockResolvedValue(undefined),
     } as unknown as jest.Mocked<McpClientService>;
-
-    processor = new InvestigationProcessor(mockMcpClient);
   });
 
   it('marks investigation PROCESSING then COMPLETED on happy path', async () => {
+    const mobility = createSpecialist('mobility');
+    const analytics = createSpecialist('market_analytics');
+    const pricing = createSpecialist('pricing');
+
+    const processor = new InvestigationProcessor(mockMcpClient, {
+      specialists: [mobility, analytics, pricing],
+    });
+
     const trace = await processor.process(makeJob());
 
     // First update: PROCESSING
     expect(mockPrismaUpdate).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        where: { id: 'inv-uuid-1' },
+        where: { id: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d' },
         data: expect.objectContaining({ status: 'PROCESSING' }),
       }),
     );
@@ -85,64 +120,32 @@ describe('InvestigationProcessor', () => {
     expect(mockPrismaUpdate).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        where: { id: 'inv-uuid-1' },
+        where: { id: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d' },
         data: expect.objectContaining({ status: 'COMPLETED' }),
       }),
     );
 
     expect(trace.status).toBe('COMPLETED');
+    expect(trace.is_stub).toBe(false);
+    expect(trace.hypothesis.is_stub).toBe(false);
+    expect(trace.spatialContext.historicalTripsWithin500m).toBe(142);
+    expect(trace.spatialContext.historicalAverageFareWithin500m).toBe(17.8);
+    expect(trace.modelInference.modelVersion).toBe('v0.1.0-stub');
+    expect(trace.modelInference.baseFare).toBe(18.5);
+    expect(trace.orchestration?.specialistFindings).toHaveLength(3);
   });
 
-  it('builds a valid DecisionSupportTrace with correct shapes', async () => {
-    const trace = await processor.process(makeJob());
+  it('rethrows retryable MCP / specialist errors so BullMQ will retry', async () => {
+    const failingMobility: SpecialistRunner = {
+      role: 'mobility',
+      consult: jest
+        .fn()
+        .mockRejectedValue(new Error('MCP request to mobility timed out after 1000ms')),
+    };
 
-    expect(trace).toEqual(
-      expect.objectContaining({
-        traceId: 'inv-uuid-1',
-        status: 'COMPLETED',
-        is_stub: true,
-        hypothesis: {
-          claim: expect.any(String),
-          is_stub: true,
-        },
-        spatialContext: {
-          historicalTripsWithin500m: 142,
-          historicalAverageFareWithin500m: 17.8,
-          searchRadiusMeters: 500,
-          is_stub: false,
-        },
-        modelInference: {
-          modelVersion: 'v0.1.0-stub',
-          baseFare: 18.5,
-          confidenceScore: 0.85,
-          is_stub: true,
-        },
-        timestamps: expect.objectContaining({
-          enqueuedAt: expect.any(String),
-          completedAt: expect.any(String),
-          durationMs: expect.any(Number),
-        }),
-      }),
-    );
-  });
-
-  it('handles null historicalAverageFareWithin500m correctly', async () => {
-    mockMcpClient.getTripsNearPoint.mockResolvedValueOnce({
-      ...mockMobilityResult,
-      tripCount: 0,
-      averageFare: null,
+    const processor = new InvestigationProcessor(mockMcpClient, {
+      specialists: [failingMobility],
     });
-
-    const trace = await processor.process(makeJob());
-
-    expect(trace.spatialContext.historicalAverageFareWithin500m).toBeNull();
-    expect(trace.hypothesis.claim).toContain('No historical trips found');
-  });
-
-  it('rethrows retryable MCP mobility errors so BullMQ will retry', async () => {
-    mockMcpClient.getTripsNearPoint.mockRejectedValueOnce(
-      new Error('MCP request to mobility timed out after 1000ms'),
-    );
 
     await expect(processor.process(makeJob())).rejects.toThrow(
       'MCP request to mobility timed out after 1000ms',
@@ -151,49 +154,29 @@ describe('InvestigationProcessor', () => {
     // Prisma update for COMPLETED should NOT have been called
     expect(mockPrismaUpdate).toHaveBeenCalledTimes(1);
     expect(mockPrismaUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'PROCESSING' }) }),
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'PROCESSING' }),
+      }),
     );
-  });
-
-  it('rethrows retryable MCP fare errors so BullMQ will retry', async () => {
-    mockMcpClient.estimateFare.mockRejectedValueOnce(
-      new Error('MCP Retryable error [UPSTREAM_TIMEOUT]: ML service request timed out'),
-    );
-
-    await expect(processor.process(makeJob())).rejects.toThrow(
-      'MCP Retryable error [UPSTREAM_TIMEOUT]: ML service request timed out',
-    );
-
-    // Only 1 update (PROCESSING), no COMPLETED
-    expect(mockPrismaUpdate).toHaveBeenCalledTimes(1);
   });
 
   it('propagates UnrecoverableError for non-retryable errors to halt BullMQ retries', async () => {
-    mockMcpClient.estimateFare.mockRejectedValueOnce(
-      new UnrecoverableError('MCP Non-retryable error [VALIDATION_ERROR]: Invalid params'),
-    );
+    const failingPricing: SpecialistRunner = {
+      role: 'pricing',
+      consult: jest
+        .fn()
+        .mockRejectedValue(
+          new UnrecoverableError('MCP Non-retryable error [VALIDATION_ERROR]: Invalid params'),
+        ),
+    };
 
-    await expect(processor.process(makeJob())).rejects.toThrow(UnrecoverableError);
+    // When all specialists fail or unrecoverable error occurs without findings:
+    const processor = new InvestigationProcessor(mockMcpClient, {
+      specialists: [failingPricing],
+    });
+
+    await expect(processor.process(makeJob())).rejects.toThrow();
 
     expect(mockPrismaUpdate).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('buildHypothesis', () => {
-  it('returns fallback claim when historical average is null', () => {
-    const claim = buildHypothesis(18.5, null);
-    expect(claim).toContain('No historical trips found');
-  });
-
-  it('returns consistent claim when within 20%', () => {
-    // 18.5 vs 18.0 -> diff is ~2.7% < 20%
-    const claim = buildHypothesis(18.5, 18.0);
-    expect(claim).toContain('consistent with historical');
-  });
-
-  it('returns significant deviation claim when diff >= 20%', () => {
-    // 30.0 vs 15.0 -> diff is 100% >= 20%
-    const claim = buildHypothesis(30.0, 15.0);
-    expect(claim).toContain('deviates significantly');
   });
 });

@@ -60,12 +60,30 @@ async function bootstrap() {
 
   console.log('[AgentWorker] Started — listening on investigations queue');
 
+  const shutdownTimeoutMs = 5000;
+  let isShuttingDown = false;
+
   async function shutdown() {
-    console.log('[AgentWorker] Shutting down gracefully...');
-    await worker.close();
-    await failureListener.close();
-    await mcpClient.close();
-    process.exit(0);
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.log('[AgentWorker] Shutting down gracefully (drain window 5000ms)...');
+
+    const timeout = new Promise((resolve) => setTimeout(resolve, shutdownTimeoutMs));
+
+    try {
+      await Promise.race([
+        Promise.all([
+          worker.close(),
+          failureListener.close(),
+          mcpClient.close(),
+        ]),
+        timeout,
+      ]);
+    } catch (err) {
+      console.error('[AgentWorker] Error during shutdown:', err);
+    } finally {
+      process.exit(0);
+    }
   }
 
   process.on('SIGTERM', shutdown);
