@@ -47,6 +47,73 @@ services:
       postgres: { condition: service_healthy }
     restart: "no"
 
+  mcp-fare:
+    build:
+      context: .
+      dockerfile: ./apps/mcp-servers/fare/Dockerfile
+    profiles: ["demo"]
+    ports: ["127.0.0.1:3001:3001"]
+    env_file: .env
+    environment:
+      FARE_MCP_PORT: 3001
+      ML_SERVICE_URL: http://ml-service:8000
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      NODE_ENV: ${NODE_ENV:-development}
+      ML_TIMEOUT_MS: ${ML_TIMEOUT_MS:-3000}
+    depends_on:
+      ml-service: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  mcp-analytics:
+    build:
+      context: .
+      dockerfile: ./apps/mcp-servers/analytics/Dockerfile
+    profiles: ["demo"]
+    ports: ["127.0.0.1:3002:3002"]
+    env_file: .env
+    environment:
+      ANALYTICS_MCP_PORT: 3002
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ridemind}:${POSTGRES_PASSWORD:-ridemind_local_password}@postgres:5432/${POSTGRES_DB:-ridemind}?schema=public
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      NODE_ENV: ${NODE_ENV:-development}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-3000}
+      DB_POOL_MAX: ${DB_POOL_MAX:-5}
+    depends_on:
+      postgres: { condition: service_healthy }
+      migrate-seed: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3002/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  mcp-mobility:
+    build:
+      context: .
+      dockerfile: ./apps/mcp-servers/mobility/Dockerfile
+    profiles: ["demo"]
+    ports: ["127.0.0.1:3003:3003"]
+    env_file: .env
+    environment:
+      MOBILITY_MCP_PORT: 3003
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ridemind}:${POSTGRES_PASSWORD:-ridemind_local_password}@postgres:5432/${POSTGRES_DB:-ridemind}?schema=public
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      NODE_ENV: ${NODE_ENV:-development}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-3000}
+      DB_POOL_MAX: ${DB_POOL_MAX:-5}
+    depends_on:
+      postgres: { condition: service_healthy }
+      migrate-seed: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3003/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
   api:
     build:
       context: .
@@ -79,9 +146,13 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-ridemind}:${POSTGRES_PASSWORD:-ridemind_local_password}@postgres:5432/${POSTGRES_DB:-ridemind}?schema=public
       REDIS_URL: redis://redis:6379
-      ML_SERVICE_URL: http://ml-service:8000
+      FARE_MCP_URL: http://mcp-fare:3001/mcp
+      MOBILITY_MCP_URL: http://mcp-mobility:3003/mcp
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      MCP_TIMEOUT_MS: ${MCP_TIMEOUT_MS:-5000}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
-      ml-service: { condition: service_healthy }
+      mcp-fare: { condition: service_healthy }
+      mcp-mobility: { condition: service_healthy }
       migrate-seed: { condition: service_completed_successfully }

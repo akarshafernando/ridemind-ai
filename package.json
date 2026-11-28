@@ -2,7 +2,7 @@
   "name": "ridemind-ai",
   "version": "0.1.0",
   "private": true,
-  "description": "RideMind AI Phase 0 - Geospatial & ML Decision Support Platform",
+  "description": "RideMind AI — Geospatial & ML Decision Support Platform",
   "scripts": {
     "dev": "echo 'Run host services'",
     "build": "pnpm -r build",
@@ -10,7 +10,10 @@
     "test:e2e": "pnpm --filter api test:e2e",
     "generate:contracts": "pnpm --filter @ridemind/contracts generate:contracts",
     "db:migrate": "pnpm --filter @ridemind/database prisma migrate deploy",
-    "db:seed": "pnpm --filter @ridemind/database db:seed"
+    "db:seed": "pnpm --filter @ridemind/database db:seed",
+    "demo:up": "docker compose --profile demo up -d --build",
+    "demo:down": "docker compose --profile demo down",
+    "demo:logs": "docker compose --profile demo logs -f"
   },
   "devDependencies": {
     "typescript": "^5.7.2"
