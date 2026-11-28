@@ -277,7 +277,7 @@ export class InvestigationOrchestrator {
 
       return {
         trace,
-        stateTransitions: machine.getTransitions(),
+        stateTransitions: [...machine.getTransitions()],
         steps,
         specialistFailures: failures,
       };

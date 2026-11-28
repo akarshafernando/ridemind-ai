@@ -80,6 +80,18 @@ export abstract class BaseSpecialistAgent {
         return undefined;
       },
       afterToolCallback: ({ tool, args, response }) => {
+        if (response && typeof response === 'object' && 'error' in response) {
+          const errMsg = String(response.error);
+          if (
+            errMsg.includes('timed out') ||
+            errMsg.includes('UPSTREAM_TIMEOUT') ||
+            errMsg.includes('status 5') ||
+            errMsg.includes('500') ||
+            errMsg.includes('ECONNREFUSED')
+          ) {
+            throw new Error(errMsg);
+          }
+        }
         this.recordToolRun(tool.name, args, response, recordedRuns);
         return undefined;
       },
@@ -99,6 +111,9 @@ export abstract class BaseSpecialistAgent {
       },
     })) {
       events.push(event);
+      if (event.errorMessage) {
+        throw new Error(event.errorMessage);
+      }
     }
 
     const finding = this.parseFinding(extractFinalText(events));

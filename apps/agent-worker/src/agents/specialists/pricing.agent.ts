@@ -63,6 +63,18 @@ export class PricingAgent extends BaseSpecialistAgent {
         },
         (context) => {
           const estimate = toolResponse(context, 'estimate_fare');
+          if (estimate.error) {
+            const errStr = String(estimate.error);
+            if (
+              errStr.includes('timed out') ||
+              errStr.includes('UPSTREAM_TIMEOUT') ||
+              errStr.includes('500') ||
+              errStr.includes('status 5') ||
+              errStr.includes('ECONNREFUSED')
+            ) {
+              throw new Error(errStr);
+            }
+          }
           const features = asRecord(estimate.calculated_features);
           const distanceMiles = asNumber(features.trip_distance_miles, fallbackDistance);
           const baseFare = asNumber(estimate.base_fare);
