@@ -4,120 +4,163 @@ import { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { UnrecoverableError } from 'bullmq';
 import { z } from 'zod';
 import {
+  CalculateTripDistanceInput,
+  CalculateTripDistanceInputSchema,
+  CalculateTripDistanceOutput,
+  CalculateTripDistanceOutputSchema,
+  CompareAreaActivityInput,
+  CompareAreaActivityInputSchema,
+  CompareAreaActivityOutput,
+  CompareAreaActivityOutputSchema,
+  CompareTimePeriodsInput,
+  CompareTimePeriodsInputSchema,
+  CompareTimePeriodsOutput,
+  CompareTimePeriodsOutputSchema,
   EstimateFareInput,
   EstimateFareInputSchema,
   EstimateFareOutput,
   EstimateFareOutputSchema,
+  ExplainFareEstimateInput,
+  ExplainFareEstimateInputSchema,
+  ExplainFareEstimateOutput,
+  ExplainFareEstimateOutputSchema,
+  GetFareDistributionInput,
+  GetFareDistributionInputSchema,
+  GetFareDistributionOutput,
+  GetFareDistributionOutputSchema,
+  GetModelInfoInput,
+  GetModelInfoInputSchema,
+  GetModelInfoOutput,
+  GetModelInfoOutputSchema,
+  GetPickupHotspotsInput,
+  GetPickupHotspotsInputSchema,
+  GetPickupHotspotsOutput,
+  GetPickupHotspotsOutputSchema,
+  GetTopPickupAreasInput,
+  GetTopPickupAreasInputSchema,
+  GetTopPickupAreasOutput,
+  GetTopPickupAreasOutputSchema,
+  GetTripCohortInput,
+  GetTripCohortInputSchema,
+  GetTripCohortOutput,
+  GetTripCohortOutputSchema,
+  GetTripSummaryInput,
+  GetTripSummaryInputSchema,
+  GetTripSummaryOutput,
+  GetTripSummaryOutputSchema,
   GetTripsNearPointInput,
   GetTripsNearPointInputSchema,
   GetTripsNearPointOutput,
   GetTripsNearPointOutputSchema,
   McpToolError,
   McpToolErrorSchema,
+  ScoreFareAnomalyInput,
+  ScoreFareAnomalyInputSchema,
+  ScoreFareAnomalyOutput,
+  ScoreFareAnomalyOutputSchema,
 } from '@ridemind/contracts';
+
+export type McpServerName = 'fare' | 'analytics' | 'mobility';
 
 export type GetTripsNearPointInputParams = z.input<typeof GetTripsNearPointInputSchema>;
 export type EstimateFareInputParams = z.input<typeof EstimateFareInputSchema>;
 
 export interface McpClientConfig {
   fareMcpUrl?: string;
+  analyticsMcpUrl?: string;
   mobilityMcpUrl?: string;
   mcpAuthToken?: string;
   timeoutMs?: number;
 }
 
-export class McpClientService {
-  private readonly fareMcpUrl: string;
-  private readonly mobilityMcpUrl: string;
-  private readonly mcpAuthToken: string;
-  private readonly timeoutMs: number;
+interface ServerState {
+  url: string;
+  client: Client | null;
+  transport: StreamableHTTPClientTransport | null;
+}
 
-  private fareClient: Client | null = null;
-  private fareTransport: StreamableHTTPClientTransport | null = null;
-  private mobilityClient: Client | null = null;
-  private mobilityTransport: StreamableHTTPClientTransport | null = null;
+/**
+ * Typed client for the three Phase 1 MCP domain servers.
+ *
+ * Every call validates its input against the `@ridemind/contracts` schema
+ * before touching the transport and validates the response before returning.
+ * Non-retryable tool errors, auth failures and schema mismatches become
+ * `UnrecoverableError`; transport failures and timeouts are rethrown so BullMQ
+ * can apply its bounded retry policy.
+ */
+export class McpClientService {
+  private readonly timeoutMs: number;
+  private readonly mcpAuthToken: string;
+  private readonly servers: Record<McpServerName, ServerState>;
 
   constructor(config: McpClientConfig = {}) {
-    this.fareMcpUrl = config.fareMcpUrl ?? process.env.FARE_MCP_URL ?? 'http://127.0.0.1:3001/mcp';
-    this.mobilityMcpUrl =
-      config.mobilityMcpUrl ?? process.env.MOBILITY_MCP_URL ?? 'http://127.0.0.1:3003/mcp';
     this.mcpAuthToken = config.mcpAuthToken ?? process.env.MCP_AUTH_TOKEN ?? '';
     const rawTimeout = config.timeoutMs ?? parseInt(process.env.MCP_TIMEOUT_MS ?? '5000', 10);
     this.timeoutMs = Number.isInteger(rawTimeout) && rawTimeout > 0 ? rawTimeout : 5000;
+
+    this.servers = {
+      fare: {
+        url: config.fareMcpUrl ?? process.env.FARE_MCP_URL ?? 'http://127.0.0.1:3001/mcp',
+        client: null,
+        transport: null,
+      },
+      analytics: {
+        url:
+          config.analyticsMcpUrl ??
+          process.env.ANALYTICS_MCP_URL ??
+          'http://127.0.0.1:3002/mcp',
+        client: null,
+        transport: null,
+      },
+      mobility: {
+        url:
+          config.mobilityMcpUrl ??
+          process.env.MOBILITY_MCP_URL ??
+          'http://127.0.0.1:3003/mcp',
+        client: null,
+        transport: null,
+      },
+    };
   }
 
-  private async getFareClient(): Promise<Client> {
-    if (this.fareClient) {
-      return this.fareClient;
+  private async getClient(server: McpServerName): Promise<Client> {
+    const state = this.servers[server];
+    if (state.client) {
+      return state.client;
     }
+
     const headers: Record<string, string> = {};
     if (this.mcpAuthToken.trim().length > 0) {
       headers['x-mcp-token'] = this.mcpAuthToken;
     }
 
-    const transport = new StreamableHTTPClientTransport(new URL(this.fareMcpUrl), {
+    const transport = new StreamableHTTPClientTransport(new URL(state.url), {
       requestInit: { headers },
     });
-    const client = new Client({ name: 'agent-worker-fare-client', version: '0.1.0' });
+    const client = new Client({ name: `agent-worker-${server}-client`, version: '0.1.0' });
     try {
       await client.connect(transport);
-      this.fareClient = client;
-      this.fareTransport = transport;
+      state.client = client;
+      state.transport = transport;
       return client;
     } catch (err) {
-      this.fareClient = null;
-      this.fareTransport = null;
+      state.client = null;
+      state.transport = null;
       throw err;
     }
   }
 
-  private async getMobilityClient(): Promise<Client> {
-    if (this.mobilityClient) {
-      return this.mobilityClient;
-    }
-    const headers: Record<string, string> = {};
-    if (this.mcpAuthToken.trim().length > 0) {
-      headers['x-mcp-token'] = this.mcpAuthToken;
-    }
-
-    const transport = new StreamableHTTPClientTransport(new URL(this.mobilityMcpUrl), {
-      requestInit: { headers },
-    });
-    const client = new Client({ name: 'agent-worker-mobility-client', version: '0.1.0' });
-    try {
-      await client.connect(transport);
-      this.mobilityClient = client;
-      this.mobilityTransport = transport;
-      return client;
-    } catch (err) {
-      this.mobilityClient = null;
-      this.mobilityTransport = null;
-      throw err;
-    }
-  }
-
-  private resetFareClient(): void {
-    if (this.fareTransport) {
+  private resetClient(server: McpServerName): void {
+    const state = this.servers[server];
+    if (state.transport) {
       try {
-        void this.fareTransport.close();
+        void state.transport.close();
       } catch {
         // ignore
       }
     }
-    this.fareClient = null;
-    this.fareTransport = null;
-  }
-
-  private resetMobilityClient(): void {
-    if (this.mobilityTransport) {
-      try {
-        void this.mobilityTransport.close();
-      } catch {
-        // ignore
-      }
-    }
-    this.mobilityClient = null;
-    this.mobilityTransport = null;
+    state.client = null;
+    state.transport = null;
   }
 
   private parseToolResponse<T>(
@@ -157,13 +200,17 @@ export class McpClientService {
     try {
       parsedJson = JSON.parse(text);
     } catch (err) {
-      throw new UnrecoverableError(`RESPONSE_VALIDATION_ERROR: Malformed JSON from MCP tool: ${String(err)}`);
+      throw new UnrecoverableError(
+        `RESPONSE_VALIDATION_ERROR: Malformed JSON from MCP tool: ${String(err)}`,
+      );
     }
 
     try {
       return schema.parse(parsedJson);
     } catch (err) {
-      throw new UnrecoverableError(`RESPONSE_VALIDATION_ERROR: Output schema mismatch: ${String(err)}`);
+      throw new UnrecoverableError(
+        `RESPONSE_VALIDATION_ERROR: Output schema mismatch: ${String(err)}`,
+      );
     }
   }
 
@@ -189,24 +236,36 @@ export class McpClientService {
     throw err;
   }
 
-  async getTripsNearPoint(input: GetTripsNearPointInputParams): Promise<GetTripsNearPointOutput> {
-    const parsedInput = GetTripsNearPointInputSchema.safeParse(input);
+  /**
+   * Generic validated tool invocation used by the ADK tool adapter.
+   *
+   * `server` and `toolName` are compile-time literals at every call site in
+   * `mcp-tool-registry.ts`; agents never supply them dynamically.
+   */
+  async callTool(
+    server: McpServerName,
+    toolName: string,
+    inputSchema: z.ZodTypeAny,
+    outputSchema: z.ZodTypeAny,
+    input: unknown,
+  ): Promise<unknown> {
+    const parsedInput = inputSchema.safeParse(input);
     if (!parsedInput.success) {
       throw new UnrecoverableError(`VALIDATION_ERROR: ${parsedInput.error.message}`);
     }
 
     try {
-      const client = await this.getMobilityClient();
+      const client = await this.getClient(server);
 
       const callPromise = client.callTool({
-        name: 'get_trips_near_point',
-        arguments: parsedInput.data,
+        name: toolName,
+        arguments: parsedInput.data as Record<string, unknown>,
       });
 
       let timeoutTimer: NodeJS.Timeout | undefined;
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutTimer = setTimeout(() => {
-          reject(new Error(`MCP request to mobility timed out after ${this.timeoutMs}ms`));
+          reject(new Error(`MCP request to ${server} timed out after ${this.timeoutMs}ms`));
         }, this.timeoutMs);
       });
 
@@ -215,46 +274,157 @@ export class McpClientService {
         timeoutPromise,
       ]);
 
-      return this.parseToolResponse(rawResult, GetTripsNearPointOutputSchema);
+      return this.parseToolResponse(rawResult, outputSchema);
     } catch (err) {
-      this.mapCallError(err, () => this.resetMobilityClient());
+      this.mapCallError(err, () => this.resetClient(server));
     }
+  }
+
+  async getTripsNearPoint(
+    input: GetTripsNearPointInputParams,
+  ): Promise<GetTripsNearPointOutput> {
+    return this.callTool(
+      'mobility',
+      'get_trips_near_point',
+      GetTripsNearPointInputSchema,
+      GetTripsNearPointOutputSchema,
+      input,
+    ) as Promise<GetTripsNearPointOutput>;
+  }
+
+  async getPickupHotspots(input: GetPickupHotspotsInput): Promise<GetPickupHotspotsOutput> {
+    return this.callTool(
+      'mobility',
+      'get_pickup_hotspots',
+      GetPickupHotspotsInputSchema,
+      GetPickupHotspotsOutputSchema,
+      input,
+    ) as Promise<GetPickupHotspotsOutput>;
+  }
+
+  async compareAreaActivity(
+    input: CompareAreaActivityInput,
+  ): Promise<CompareAreaActivityOutput> {
+    return this.callTool(
+      'mobility',
+      'compare_area_activity',
+      CompareAreaActivityInputSchema,
+      CompareAreaActivityOutputSchema,
+      input,
+    ) as Promise<CompareAreaActivityOutput>;
+  }
+
+  async calculateTripDistance(
+    input: CalculateTripDistanceInput,
+  ): Promise<CalculateTripDistanceOutput> {
+    return this.callTool(
+      'mobility',
+      'calculate_trip_distance',
+      CalculateTripDistanceInputSchema,
+      CalculateTripDistanceOutputSchema,
+      input,
+    ) as Promise<CalculateTripDistanceOutput>;
   }
 
   async estimateFare(input: EstimateFareInputParams): Promise<EstimateFareOutput> {
-    const parsedInput = EstimateFareInputSchema.safeParse(input);
-    if (!parsedInput.success) {
-      throw new UnrecoverableError(`VALIDATION_ERROR: ${parsedInput.error.message}`);
-    }
+    return this.callTool(
+      'fare',
+      'estimate_fare',
+      EstimateFareInputSchema,
+      EstimateFareOutputSchema,
+      input,
+    ) as Promise<EstimateFareOutput>;
+  }
 
-    try {
-      const client = await this.getFareClient();
+  async getModelInfo(input: GetModelInfoInput): Promise<GetModelInfoOutput> {
+    return this.callTool(
+      'fare',
+      'get_model_info',
+      GetModelInfoInputSchema,
+      GetModelInfoOutputSchema,
+      input,
+    ) as Promise<GetModelInfoOutput>;
+  }
 
-      const callPromise = client.callTool({
-        name: 'estimate_fare',
-        arguments: parsedInput.data,
-      });
+  async explainFareEstimate(
+    input: ExplainFareEstimateInput,
+  ): Promise<ExplainFareEstimateOutput> {
+    return this.callTool(
+      'fare',
+      'explain_fare_estimate',
+      ExplainFareEstimateInputSchema,
+      ExplainFareEstimateOutputSchema,
+      input,
+    ) as Promise<ExplainFareEstimateOutput>;
+  }
 
-      let timeoutTimer: NodeJS.Timeout | undefined;
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timeoutTimer = setTimeout(() => {
-          reject(new Error(`MCP request to fare timed out after ${this.timeoutMs}ms`));
-        }, this.timeoutMs);
-      });
+  async scoreFareAnomaly(input: ScoreFareAnomalyInput): Promise<ScoreFareAnomalyOutput> {
+    return this.callTool(
+      'fare',
+      'score_fare_anomaly',
+      ScoreFareAnomalyInputSchema,
+      ScoreFareAnomalyOutputSchema,
+      input,
+    ) as Promise<ScoreFareAnomalyOutput>;
+  }
 
-      const rawResult = await Promise.race([
-        callPromise.finally(() => clearTimeout(timeoutTimer)),
-        timeoutPromise,
-      ]);
+  async getTripSummary(input: GetTripSummaryInput): Promise<GetTripSummaryOutput> {
+    return this.callTool(
+      'analytics',
+      'get_trip_summary',
+      GetTripSummaryInputSchema,
+      GetTripSummaryOutputSchema,
+      input,
+    ) as Promise<GetTripSummaryOutput>;
+  }
 
-      return this.parseToolResponse(rawResult, EstimateFareOutputSchema);
-    } catch (err) {
-      this.mapCallError(err, () => this.resetFareClient());
-    }
+  async compareTimePeriods(
+    input: CompareTimePeriodsInput,
+  ): Promise<CompareTimePeriodsOutput> {
+    return this.callTool(
+      'analytics',
+      'compare_time_periods',
+      CompareTimePeriodsInputSchema,
+      CompareTimePeriodsOutputSchema,
+      input,
+    ) as Promise<CompareTimePeriodsOutput>;
+  }
+
+  async getFareDistribution(
+    input: GetFareDistributionInput,
+  ): Promise<GetFareDistributionOutput> {
+    return this.callTool(
+      'analytics',
+      'get_fare_distribution',
+      GetFareDistributionInputSchema,
+      GetFareDistributionOutputSchema,
+      input,
+    ) as Promise<GetFareDistributionOutput>;
+  }
+
+  async getTopPickupAreas(input: GetTopPickupAreasInput): Promise<GetTopPickupAreasOutput> {
+    return this.callTool(
+      'analytics',
+      'get_top_pickup_areas',
+      GetTopPickupAreasInputSchema,
+      GetTopPickupAreasOutputSchema,
+      input,
+    ) as Promise<GetTopPickupAreasOutput>;
+  }
+
+  async getTripCohort(input: GetTripCohortInput): Promise<GetTripCohortOutput> {
+    return this.callTool(
+      'analytics',
+      'get_trip_cohort',
+      GetTripCohortInputSchema,
+      GetTripCohortOutputSchema,
+      input,
+    ) as Promise<GetTripCohortOutput>;
   }
 
   async close(): Promise<void> {
-    this.resetFareClient();
-    this.resetMobilityClient();
+    this.resetClient('fare');
+    this.resetClient('analytics');
+    this.resetClient('mobility');
   }
 }
