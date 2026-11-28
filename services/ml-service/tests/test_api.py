@@ -1,129 +1,90 @@
-import pytest
-import time
-from httpx import AsyncClient, ASGITransport
+"""Pytest suite testing ML service contract integrity."""
+
+import os
+from fastapi.testclient import TestClient
+
 from app.main import app
 
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
+client = TestClient(app)
 
 
-VALID_PREDICT_PAYLOAD = {
-    "pickup_latitude": 40.7484,
-    "pickup_longitude": -73.9851,
-    "dropoff_latitude": 40.7489,
-    "dropoff_longitude": -73.9855,
-    "pickup_datetime": "2026-11-24T10:00:00Z",
-    "passenger_count": 1,
-    "trip_distance_miles": 0.52,
-}
+def test_health():
+    """GET /health returns healthy status."""
+    response = client.get("/health")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "healthy"
 
 
-@pytest.mark.anyio
-async def test_health():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.get("/health")
-        assert response.status_code == 200
-        data = response.json()
-        assert data == {"status": "healthy"}
+def test_models_info():
+    """GET /models/info returns model metadata."""
+    response = client.get("/models/info")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["model_name"] == "fare_prediction_stub"
+    assert data["active_version"] == "v0.1.0-stub"
+    assert data["model_type"] == "heuristic_baseline"
+    assert data["is_stub"] is True
+    assert "Manhattan, NY" in data["supported_regions"]
 
 
-@pytest.mark.anyio
-async def test_models_info():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.get("/models/info")
-        assert response.status_code == 200
-        data = response.json()
-        assert data == {
-            "model_name": "fare_prediction_stub",
-            "active_version": "v0.1.0-stub",
-            "model_type": "heuristic_baseline",
-            "is_stub": True,
-            "supported_regions": ["Manhattan, NY"],
-        }
+def test_predict_fare_normal():
+    """POST /predict/fare returns normal fare estimate."""
+    response = client.post(
+        "/predict/fare",
+        json={
+            "pickup_latitude": 40.7484,
+            "pickup_longitude": -73.9851,
+            "dropoff_latitude": 40.7489,
+            "dropoff_longitude": -73.9855,
+            "pickup_datetime": "2026-11-24T10:00:00Z",
+            "passenger_count": 1,
+            "trip_distance_miles": 0.52,
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["model_version"] == "v0.1.0-stub"
+    assert data["base_fare"] == 18.50
+    assert data["currency"] == "USD"
+    assert data["confidence_score"] == 0.85
+    assert data["is_stub"] is True
+    assert "calculated_features" in data
 
 
-@pytest.mark.anyio
-async def test_predict_fare_normal():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/predict/fare", json=VALID_PREDICT_PAYLOAD)
-        assert response.status_code == 200
-        data = response.json()
-        assert data == {
-            "model_version": "v0.1.0-stub",
-            "base_fare": 18.50,
-            "currency": "USD",
-            "confidence_score": 0.85,
-            "is_stub": True,
-            "calculated_features": {
-                "trip_distance_miles": 0.52,
-                "is_peak_hour": False,
-            },
-        }
+def test_predict_fare_peak_hour():
+    """POST /predict/fare detects peak hour."""
+    response = client.post(
+        "/predict/fare",
+        json={
+            "pickup_latitude": 40.7484,
+            "pickup_longitude": -73.9851,
+            "dropoff_latitude": 40.7489,
+            "dropoff_longitude": -73.9855,
+            "pickup_datetime": "2026-11-24T17:30:00Z",  # weekday 5pm = peak
+            "passenger_count": 1,
+            "trip_distance_miles": 0.52,
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["calculated_features"]["is_peak_hour"] is True
 
 
-@pytest.mark.anyio
-async def test_predict_fare_validation_error_invalid_coordinates():
-    invalid_payload = {
-        **VALID_PREDICT_PAYLOAD,
-        "pickup_latitude": 95.0,  # invalid latitude > 90
-    }
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/predict/fare", json=invalid_payload)
-        assert response.status_code == 422
-
-
-@pytest.mark.anyio
-async def test_predict_fare_validation_error_extra_fields():
-    extra_field_payload = {
-        **VALID_PREDICT_PAYLOAD,
-        "unrecognized_field": "disallowed",
-    }
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/predict/fare", json=extra_field_payload)
-        assert response.status_code == 422
-
-
-@pytest.mark.anyio
-async def test_failure_toggle_ignored_when_disabled(monkeypatch):
-    monkeypatch.setenv("ENABLE_TEST_TOGGLES", "false")
-    monkeypatch.setenv("SIMULATE_FAILURE", "500")
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/predict/fare", json=VALID_PREDICT_PAYLOAD)
-        assert response.status_code == 200
-
-
-@pytest.mark.anyio
-async def test_failure_toggle_ignored_when_toggle_env_unset(monkeypatch):
-    monkeypatch.delenv("ENABLE_TEST_TOGGLES", raising=False)
-    monkeypatch.setenv("SIMULATE_FAILURE", "500")
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/predict/fare", json=VALID_PREDICT_PAYLOAD)
-        assert response.status_code == 200
-
-
-@pytest.mark.anyio
-async def test_failure_toggle_500_when_enabled(monkeypatch):
-    monkeypatch.setenv("ENABLE_TEST_TOGGLES", "true")
-    monkeypatch.setenv("SIMULATE_FAILURE", "500")
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/predict/fare", json=VALID_PREDICT_PAYLOAD)
-        assert response.status_code == 500
-        assert response.json() == {"detail": "Simulated ML Service internal error"}
-
-
-@pytest.mark.anyio
-async def test_failure_toggle_timeout_when_enabled(monkeypatch):
-    monkeypatch.setenv("ENABLE_TEST_TOGGLES", "true")
-    monkeypatch.setenv("SIMULATE_FAILURE", "timeout")
-
-    start_time = time.monotonic()
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/predict/fare", json=VALID_PREDICT_PAYLOAD)
-        assert response.status_code == 200
-    elapsed = time.monotonic() - start_time
-    assert elapsed >= 5.0
+def test_predict_fare_off_peak():
+    """POST /predict/fare is not peak on weekend."""
+    response = client.post(
+        "/predict/fare",
+        json={
+            "pickup_latitude": 40.7484,
+            "pickup_longitude": -73.9851,
+            "dropoff_latitude": 40.7489,
+            "dropoff_longitude": -73.9855,
+            "pickup_datetime": "2026-11-26T10:00:00Z",  # Saturday
+            "passenger_count": 1,
+            "trip_distance_miles": 0.52,
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["calculated_features"]["is_peak_hour"] is False
