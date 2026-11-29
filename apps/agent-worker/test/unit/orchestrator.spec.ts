@@ -122,7 +122,7 @@ describe('synthesizeHypothesis', () => {
       },
     ];
 
-    const result = synthesizeHypothesis({ findings, failures: [] });
+    const result = synthesizeHypothesis({ findings, failures: [], provider: 'gemini' });
     expect(result.hypothesis.is_stub).toBe(false);
     expect(result.hypothesis.claim).toContain('The trip is consistent');
     expect(result.hypothesis.reasoning).toContain('Evidence came from get_trips_near_point');
@@ -146,7 +146,7 @@ describe('synthesizeHypothesis', () => {
       },
     ];
 
-    const result = synthesizeHypothesis({ findings, failures: [] });
+    const result = synthesizeHypothesis({ findings, failures: [], provider: 'gemini' });
     expect(result.hypothesis.is_stub).toBe(false);
     expect(result.hypothesis.claim).toContain('Anomaly indicated: Severe spatial sparsity');
   });
@@ -165,6 +165,7 @@ describe('synthesizeHypothesis', () => {
     const result = synthesizeHypothesis({
       findings,
       failures: [{ role: 'mobility', message: 'Downstream timeout' }],
+      provider: 'gemini',
     });
     expect(result.hypothesis.is_stub).toBe(false);
     expect(result.hypothesis.claim).toContain('Investigation inconclusive');
@@ -172,7 +173,9 @@ describe('synthesizeHypothesis', () => {
   });
 
   it('throws OrchestrationError when neither findings nor failures are provided', () => {
-    expect(() => synthesizeHypothesis({ findings: [], failures: [] })).toThrow(
+    expect(() =>
+      synthesizeHypothesis({ findings: [], failures: [], provider: 'gemini' }),
+    ).toThrow(
       OrchestrationError,
     );
   });
@@ -205,6 +208,70 @@ describe('InvestigationOrchestrator', () => {
       steps: 1,
     }),
   });
+
+  const evidenceSpecialists = (): SpecialistRunner[] => [
+    createMockSpecialist('mobility', {
+      specialist: 'mobility',
+      verdict: 'NORMAL',
+      confidence: 0.95,
+      summary: 'Normal spatial density',
+      evidence: [
+        {
+          sourceTool: 'get_trips_near_point',
+          sourceServer: 'mobility',
+          timestamp: '2026-11-28T12:01:00.000Z',
+          querySummary: {},
+          extractedMetrics: {
+            tripCount: 42,
+            averageFare: 16.5,
+            searchRadiusMeters: 500,
+          },
+        },
+      ],
+    }),
+    createMockSpecialist('market_analytics', {
+      specialist: 'market_analytics',
+      verdict: 'NORMAL',
+      confidence: 0.91,
+      summary: 'Normal market distribution',
+      evidence: [],
+    }),
+    createMockSpecialist('pricing', {
+      specialist: 'pricing',
+      verdict: 'NORMAL',
+      confidence: 0.93,
+      summary: 'Normal pricing bounds',
+      evidence: [
+        {
+          sourceTool: 'estimate_fare',
+          sourceServer: 'fare',
+          timestamp: '2026-11-28T12:01:00.000Z',
+          querySummary: {},
+          extractedMetrics: {
+            base_fare: 15.2,
+            confidence_score: 0.92,
+            model_version: 'rf-v1',
+            is_stub: false,
+          },
+        },
+      ],
+    }),
+  ];
+
+  const withProvider = async (provider: string) => {
+    const original = process.env.LLM_PROVIDER;
+    process.env.LLM_PROVIDER = provider;
+    try {
+      const orchestrator = new InvestigationOrchestrator(mockMcpClient, {
+        specialists: evidenceSpecialists(),
+        agentModel: provider === 'mock' ? 'mock-deterministic-v1' : 'gemini-2.5-flash',
+      });
+      return await orchestrator.execute(samplePayload);
+    } finally {
+      if (original === undefined) delete process.env.LLM_PROVIDER;
+      else process.env.LLM_PROVIDER = original;
+    }
+  };
 
   it('runs multi-specialist coordination to generate validated DecisionSupportTraceV2', async () => {
     const mobility = createMockSpecialist('mobility', {
@@ -258,6 +325,8 @@ describe('InvestigationOrchestrator', () => {
 
     const orchestrator = new InvestigationOrchestrator(mockMcpClient, {
       specialists: [mobility, analytics, pricing],
+      provider: 'gemini',
+      agentModel: 'gemini-2.5-flash',
     });
 
     const result = await orchestrator.execute(samplePayload);
@@ -279,6 +348,29 @@ describe('InvestigationOrchestrator', () => {
       'SYNTHESIZING',
       'COMPLETED',
     ]);
+  });
+
+  it('marks mock-provider traces as stubs and records provider=mock', async () => {
+    const result = await withProvider('mock');
+
+    expect(result.trace.orchestration?.provider).toBe('mock');
+    expect(result.trace.orchestration?.agentModel).toBe('mock-deterministic-v1');
+    expect(result.trace.hypothesis.is_stub).toBe(true);
+    expect(result.trace.is_stub).toBe(true);
+    expect(result.trace.spatialContext.is_stub).toBe(true);
+    // The trained fare model is real data even when the language model is mocked.
+    expect(result.trace.modelInference.is_stub).toBe(false);
+  });
+
+  it('keeps real-provider traces non-stub and records provider=gemini', async () => {
+    const result = await withProvider('gemini');
+
+    expect(result.trace.orchestration?.provider).toBe('gemini');
+    expect(result.trace.orchestration?.agentModel).toBe('gemini-2.5-flash');
+    expect(result.trace.hypothesis.is_stub).toBe(false);
+    expect(result.trace.is_stub).toBe(false);
+    expect(result.trace.spatialContext.is_stub).toBe(false);
+    expect(result.trace.modelInference.is_stub).toBe(false);
   });
 
   it('enforces maximum step budget guardrails', async () => {

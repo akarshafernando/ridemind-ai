@@ -9,6 +9,7 @@ import {
   DEFAULT_AGENT_TIMEOUT_MS,
   EvidenceItem,
   InvestigationJobPayload,
+  LlmProvider,
   MAX_AGENT_STEPS,
   MAX_AGENT_TOKENS,
   SpecialistFinding,
@@ -58,11 +59,15 @@ function envInt(name: string, fallback: number): number {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function resolveProvider(): LlmProvider {
+  return (process.env.LLM_PROVIDER ??
+    (process.env.NODE_ENV === 'test' ? 'mock' : 'gemini')) === 'mock'
+    ? 'mock'
+    : 'gemini';
+}
+
 function resolveAgentModel(): string {
-  const provider =
-    process.env.LLM_PROVIDER ??
-    (process.env.NODE_ENV === 'test' ? 'mock' : 'gemini');
-  if (provider === 'mock') {
+  if (resolveProvider() === 'mock') {
     return 'mock-deterministic-v1';
   }
   return process.env.AGENT_MODEL ?? 'gemini-2.5-flash';
@@ -162,6 +167,7 @@ export class InvestigationOrchestrator {
   private readonly timeoutMs: number;
   private readonly analysisWindowDays: number;
   private readonly now: () => Date;
+  private readonly provider: LlmProvider;
   private readonly agentModel: string;
   private readonly memory: InvestigationOrchestratorOptions['memory'];
   private readonly workingMemory: InvestigationOrchestratorOptions['workingMemory'];
@@ -196,7 +202,10 @@ export class InvestigationOrchestrator {
       MAX_ANALYSIS_WINDOW_DAYS,
     );
     this.now = options.now ?? (() => new Date());
-    this.agentModel = options.agentModel ?? resolveAgentModel();
+    this.provider = options.provider ?? resolveProvider();
+    this.agentModel =
+      options.agentModel ??
+      (this.provider === 'mock' ? 'mock-deterministic-v1' : resolveAgentModel());
     this.memory = options.memory;
     this.workingMemory = options.workingMemory;
   }
@@ -317,6 +326,7 @@ export class InvestigationOrchestrator {
           const { hypothesis: synthesised } = synthesizeHypothesis({
             findings: results.map((result) => result.finding),
             failures,
+            provider: this.provider,
           });
           return { value: synthesised, tokensUsed: 0 };
         },
@@ -593,6 +603,7 @@ export class InvestigationOrchestrator {
       (finding) => finding.specialist === 'pricing',
     );
 
+    const isStub = this.provider === 'mock';
     const nearbyEvidence = findEvidence(mobilityFinding, 'get_trips_near_point');
     const estimateEvidence = findEvidence(pricingFinding, 'estimate_fare');
     const nearbyMetrics = nearbyEvidence?.extractedMetrics ?? {};
@@ -601,7 +612,7 @@ export class InvestigationOrchestrator {
     const trace: DecisionSupportTraceV2 = {
       traceId: payload.investigationId,
       status: 'COMPLETED',
-      is_stub: false,
+      is_stub: isStub,
       hypothesis,
       spatialContext: {
         historicalTripsWithin500m: toNonNegativeInt(
@@ -615,7 +626,7 @@ export class InvestigationOrchestrator {
           nearbyMetrics.searchRadiusMeters,
           500,
         ),
-        is_stub: false,
+        is_stub: isStub,
       },
       modelInference: {
         modelVersion:
@@ -635,6 +646,7 @@ export class InvestigationOrchestrator {
         durationMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
       },
       orchestration: {
+        provider: this.provider,
         agentModel: this.agentModel,
         totalSteps: steps.length,
         totalTokensUsed,

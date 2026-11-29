@@ -61,13 +61,3 @@ export function getPrismaClient(): PrismaClient {
   }
   return prismaInstance;
 }
-
-/**
- * Removed: the old guard accepted the shared 'ridemind' dev database. Destructive
- * work must target the isolated test database instead.
- */
-export async function assertSafeTestDatabase(_pool: Pool): Promise<void> {
-  throw new Error(
-    "assertSafeTestDatabase was removed. Use assertSafeDestructiveTestDatabase(pool) with TEST_DATABASE_URL pointing at 'ridemind_test'.",
-  );
-}

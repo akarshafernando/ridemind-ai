@@ -9,6 +9,7 @@
     "db:migrate": "prisma migrate deploy",
     "db:seed": "node dist/seed.js",
     "db:test:prepare": "node dist/prepare-test-db.js",
+    "db:test:setup": "node dist/prepare-test-db.js",
     "inject-stale": "tsc -p tsconfig.scripts.json && node dist/scripts/inject-stale-investigation.js",
     "test": "jest"
   },

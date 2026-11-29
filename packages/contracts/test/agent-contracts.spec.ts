@@ -115,6 +115,7 @@ describe('DecisionSupportTraceV2Schema', () => {
         is_stub: false,
       },
       orchestration: {
+        provider: 'mock',
         agentModel: 'mock-deterministic-v1',
         totalSteps: 5,
         totalTokensUsed: 1200,
@@ -146,6 +147,7 @@ describe('DecisionSupportTraceV2Schema', () => {
       ...baseTrace,
       hypothesis: { claim: 'Claim', reasoning: 'Reason', is_stub: false },
       orchestration: {
+        provider: 'mock',
         agentModel: 'mock',
         totalSteps: MAX_AGENT_STEPS + 1,
         totalTokensUsed: 1,

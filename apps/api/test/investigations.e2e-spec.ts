@@ -16,6 +16,7 @@ import {
 } from '@ridemind/database';
 import { InvestigationJobPayload } from '@ridemind/contracts';
 import { AppModule } from '../src/app.module';
+import { PRISMA_CLIENT } from '../src/common/database/prisma-client.provider';
 import { ZodValidationFilter } from '../src/common/filters/zod-validation.filter';
 import { McpClientService } from '../../agent-worker/src/services/mcp-client.service';
 import { InvestigationProcessor } from '../../agent-worker/src/processors/investigation.processor';
@@ -34,8 +35,6 @@ process.env.MCP_TIMEOUT_MS = '1000';
 const ML_TEST_PORT = 18001;
 process.env.ML_SERVICE_URL = `http://127.0.0.1:${ML_TEST_PORT}`;
 const TEST_DATABASE_URL = getTestDatabaseUrl();
-// Destructive E2E must never touch the dev database.
-process.env.DATABASE_URL = TEST_DATABASE_URL;
 
 const API_KEY = 'rm_dev_test_key_12345';
 const ML_SERVICE_DIR = path.resolve(__dirname, '../../../services/ml-service');
@@ -133,6 +132,7 @@ async function pollInvestigationStatus(
 describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + trained ML)', () => {
   let app: INestApplication;
   let prisma: PrismaClient;
+  let apiPrisma: PrismaClient;
   let mcpClient: McpClientService;
   let failureListener: QueueEventsListener;
   let worker: Worker<InvestigationJobPayload>;
@@ -235,24 +235,30 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + tra
       timeoutMs: 1000,
     });
 
-    // 5. Set up NestJS API
+    // 5. Set up NestJS API with Prisma clients explicitly bound to ridemind_test.
+    apiPrisma = new PrismaClient({
+      datasources: { db: { url: TEST_DATABASE_URL } },
+    });
+    prisma = new PrismaClient({
+      datasources: { db: { url: TEST_DATABASE_URL } },
+    });
+
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(PRISMA_CLIENT)
+      .useValue(apiPrisma)
+      .compile();
 
     app = moduleFixture.createNestApplication();
     app.useGlobalFilters(new ZodValidationFilter());
     await app.init();
-
-    prisma = new PrismaClient({
-      datasources: { db: { url: TEST_DATABASE_URL } },
-    });
     const redisConnection = parseRedisConnection(
       process.env.REDIS_URL || 'redis://localhost:6379',
     );
 
     // 6. Create processor and worker
-    const processor = new InvestigationProcessor(mcpClient);
+    const processor = new InvestigationProcessor(mcpClient, undefined, prisma);
     failureListener = new QueueEventsListener(redisConnection, prisma);
 
     worker = new Worker<InvestigationJobPayload>(
@@ -288,6 +294,7 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + tra
       }
       await prisma.$disconnect();
     }
+    if (apiPrisma) await apiPrisma.$disconnect();
   });
 
   describe('Happy Path & Idempotency', () => {
@@ -329,16 +336,17 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + tra
         expect.objectContaining({
           traceId: happyInvestigationId,
           status: 'COMPLETED',
-          is_stub: false,
+          // The E2E suite runs LLM_PROVIDER=mock; the trace must say so.
+          is_stub: true,
           hypothesis: expect.objectContaining({
             claim: expect.any(String),
             reasoning: expect.any(String),
-            is_stub: false,
+            is_stub: true,
           }),
           spatialContext: expect.objectContaining({
             historicalTripsWithin500m: expect.any(Number),
             searchRadiusMeters: 500,
-            is_stub: false,
+            is_stub: true,
           }),
           modelInference: expect.objectContaining({
             // Phase 4: the committed synthetic-data regression model, not a stub.
@@ -363,6 +371,7 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + tra
       // evidence produced by the MCP tools it actually executed.
       expect(trace.orchestration).toEqual(
         expect.objectContaining({
+          provider: 'mock',
           agentModel: 'mock-deterministic-v1',
           // planning + memory recall + 3 specialists + synthesis
           totalSteps: 6,

@@ -6,6 +6,8 @@ import {
   InternalServerErrorException,
   Logger,
   OnModuleDestroy,
+  Inject,
+  Optional,
 } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import { getPrismaClient, Investigation, PrismaClient } from '@ridemind/database';
@@ -14,6 +16,7 @@ import {
   getInvestigationQueueOptions,
 } from '@ridemind/contracts';
 import { CreateInvestigationDto } from './dto/create-investigation.dto';
+import { PRISMA_CLIENT } from '../common/database/prisma-client.provider';
 import { hashPayload } from '../common/utils/hash';
 import { metrics } from '@ridemind/observability';
 
@@ -41,8 +44,10 @@ export class InvestigationsService implements OnModuleDestroy {
   private prisma: PrismaClient;
   private queue: Queue<InvestigationJobPayload>;
 
-  constructor() {
-    this.prisma = getPrismaClient();
+  constructor(
+    @Optional() @Inject(PRISMA_CLIENT) prisma?: PrismaClient,
+  ) {
+    this.prisma = prisma ?? getPrismaClient();
     const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
     const parsedRedisUrl = new URL(redisUrl);
 

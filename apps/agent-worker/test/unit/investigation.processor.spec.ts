@@ -108,6 +108,8 @@ describe('InvestigationProcessor', () => {
 
     const processor = new InvestigationProcessor(mockMcpClient, {
       specialists: [mobility, analytics, pricing],
+      provider: 'gemini',
+      agentModel: 'gemini-2.5-flash',
     });
 
     const trace = await processor.process(makeJob());

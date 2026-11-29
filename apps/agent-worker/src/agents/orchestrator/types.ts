@@ -1,6 +1,7 @@
 import {
   AgentHypothesis,
   DecisionSupportTraceV2,
+  LlmProvider,
   SpecialistFinding,
   SpecialistRole,
 } from '@ridemind/contracts';
@@ -76,6 +77,8 @@ export interface InvestigationOrchestratorOptions {
   now?: () => Date;
   /** Model identifier recorded in `orchestration.agentModel`. */
   agentModel?: string;
+  /** LLM provider recorded in `orchestration.provider`; defaults to LLM_PROVIDER. */
+  provider?: LlmProvider;
   /** Phase 3 memory MCP client. Retrieval and candidate writes are best-effort. */
   memory?: {
     searchMemory(args: {
@@ -128,6 +131,7 @@ export interface OrchestrationResult {
 export interface HypothesisSynthesisInput {
   findings: SpecialistFinding[];
   failures: SpecialistFailure[];
+  provider: LlmProvider;
 }
 
 export interface HypothesisSynthesisResult {

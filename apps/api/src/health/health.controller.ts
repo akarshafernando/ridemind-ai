@@ -1,10 +1,15 @@
-import { Controller, Get, HttpStatus, Res } from '@nestjs/common';
+import { Controller, Get, HttpStatus, Inject, Optional, Res } from '@nestjs/common';
 import { Response } from 'express';
-import { getPrismaClient } from '@ridemind/database';
+import { getPrismaClient, PrismaClient } from '@ridemind/database';
+import { PRISMA_CLIENT } from '../common/database/prisma-client.provider';
 import Redis from 'ioredis';
 
 @Controller('health')
 export class HealthController {
+  constructor(
+    @Optional() @Inject(PRISMA_CLIENT) private readonly prisma?: PrismaClient,
+  ) {}
+
   @Get()
   async getHealth(@Res() res: Response) {
     let dbStatus = 'disconnected';
@@ -12,7 +17,7 @@ export class HealthController {
 
     // Check PostgreSQL
     try {
-      const prisma = getPrismaClient();
+      const prisma = this.prisma ?? getPrismaClient();
       await prisma.$queryRaw`SELECT 1`;
       dbStatus = 'connected';
     } catch {

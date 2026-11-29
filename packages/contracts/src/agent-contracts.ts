@@ -62,7 +62,10 @@ export const AgentHypothesisSchema = z.object({
   is_stub: z.boolean(),
 });
 
+export const LlmProviderSchema = z.enum(['mock', 'gemini']);
+
 export const OrchestrationMetadataSchema = z.object({
+  provider: LlmProviderSchema,
   agentModel: z.string().min(1).max(128),
   totalSteps: z.number().int().min(0).max(MAX_AGENT_STEPS),
   totalTokensUsed: z.number().int().min(0).max(MAX_AGENT_TOKENS).optional(),
@@ -107,6 +110,7 @@ export const DecisionSupportTraceV2Schema = DecisionSupportTraceSchema.extend({
   hypothesis: AgentHypothesisSchema,
 });
 
+export type LlmProvider = z.infer<typeof LlmProviderSchema>;
 export type EvidenceSourceServer = z.infer<typeof EvidenceSourceServerSchema>;
 export type SpecialistRole = z.infer<typeof SpecialistRoleSchema>;
 export type SpecialistVerdict = z.infer<typeof SpecialistVerdictSchema>;

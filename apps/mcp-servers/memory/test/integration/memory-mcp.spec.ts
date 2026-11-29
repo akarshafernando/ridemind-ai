@@ -333,7 +333,7 @@ describe('Memory MCP production configuration', () => {
       loadConfig({
         NODE_ENV: 'production',
         MCP_AUTH_TOKEN: '   ',
-        DATABASE_URL: 'postgresql://ridemind:ridemind_local_password@localhost:5434/ridemind?schema=public',
+        DATABASE_URL: getTestDatabaseUrl(),
       }),
     ).toThrow('MCP_AUTH_TOKEN must be non-empty when NODE_ENV=production');
   });

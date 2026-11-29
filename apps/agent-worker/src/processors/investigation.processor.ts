@@ -37,8 +37,9 @@ export class InvestigationProcessor {
   constructor(
     private readonly mcpClient: McpClientService,
     orchestratorOptions?: InvestigationOrchestratorOptions,
+    prisma?: PrismaClient,
   ) {
-    this.prisma = getPrismaClient();
+    this.prisma = prisma ?? getPrismaClient();
     this.orchestrator = new InvestigationOrchestrator(
       this.mcpClient,
       orchestratorOptions,

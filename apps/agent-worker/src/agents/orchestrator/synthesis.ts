@@ -1,4 +1,4 @@
-import { SpecialistFinding, SpecialistRole } from '@ridemind/contracts';
+import { LlmProvider, SpecialistFinding, SpecialistRole } from '@ridemind/contracts';
 import {
   HypothesisSynthesisInput,
   HypothesisSynthesisResult,
@@ -50,12 +50,14 @@ function describeFailure(failure: SpecialistFailure): string {
 }
 
 /**
- * Synthesises a non-stub hypothesis from specialist findings.
+ * Synthesises a hypothesis from specialist findings.
  *
  * The claim is derived from the specialist verdicts and summaries, and the
  * reasoning cites the tools that produced the evidence. It deliberately does
  * not invent facts: every sentence is either a specialist summary or a
- * statement about which evidence is missing.
+ * statement about which evidence is missing. With the deterministic mock LLM,
+ * the result is explicitly marked as a stub so it is never presented as a
+ * real-model output.
  */
 export function synthesizeHypothesis(
   input: HypothesisSynthesisInput,
@@ -111,7 +113,7 @@ export function synthesizeHypothesis(
     hypothesis: {
       claim: truncate(claim, MAX_CLAIM_LENGTH),
       reasoning: truncate(reasoningParts.join(' '), MAX_REASONING_LENGTH),
-      is_stub: false,
+      is_stub: input.provider === 'mock',
     },
   };
 }
