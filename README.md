@@ -1,14 +1,22 @@
 # RideMind AI
 
-**Geospatial & ML Decision Support Platform** — Phase 1 (Data & MCP Domain Tools)
+**Geospatial & ML Decision Support Platform** — Phases 0–4 implemented, Phase 5 planned
 
-RideMind AI is a distributed backend platform for evaluating urban mobility hypotheses, spatial trip density, and fare predictions. Phase 1 introduces three Model Context Protocol (MCP) domain tool servers, refactors the agent-worker to consume them, and validates the MCP boundary before Phase 2 (ADK multi-agent integration).
+RideMind AI is a distributed backend platform for evaluating urban mobility hypotheses,
+spatial trip density, and fare predictions. A deterministic TypeScript orchestrator
+coordinates three Google ADK specialist agents over four typed Model Context Protocol
+(MCP) servers, with Redis working memory, Postgres/pgvector episodic memory, and a
+versioned scikit-learn fare model.
 
-> **Current Status:** Phase 1 runs end to end on **synthetic** seed data (`data/seeds/synthetic_25k.csv`). Three MCP servers (Fare, Analytics, Mobility) provide typed, bounded tool access. The agent-worker consumes MCP tools instead of direct DB/ML calls.
+> **Current status:** Phases 0–4 run end to end on **synthetic** seed data
+> (`data/seeds/synthetic_25k.csv`). No TLC download is required. The ML service serves
+> `v1.0.0-synthetic25k` (a real `LinearRegression` fit on 25,000 synthetic rows), not a
+> stub. The demo defaults to `LLM_PROVIDER=mock` so it is deterministic and key-free;
+> live Gemini needs `LLM_PROVIDER=gemini` **and** `GEMINI_API_KEY`.
 
 ---
 
-## Architecture (Phase 1)
+## Architecture
 
 ```mermaid
 flowchart TB
@@ -16,114 +24,154 @@ flowchart TB
     Client -->|"GET /api/v1/investigations/:id"| API
 
     subgraph Storage ["Data Storage & Message Queue"]
-        DB[("PostgreSQL 16 + PostGIS 3.4 + pgvector")]
-        Redis[("Redis 7")]
+        DB[("PostgreSQL 16 + PostGIS + pgvector")]
+        Redis[("Redis 7 — queue + working memory")]
     end
 
-    API -->|"1. Persist Initial Record (PENDING)"| DB
-    API -->|"2. Enqueue Job (jobId = investigationId)"| Redis
+    API -->|"1. Persist PENDING + enqueue (jobId = investigationId)"| DB
+    API -->|"2. BullMQ enqueue"| Redis
 
-    subgraph MCP ["MCP Domain Tool Servers"]
+    subgraph Execution ["Background Worker (apps/agent-worker)"]
+        Worker["InvestigationProcessor"]
+        Orchestrator["Deterministic orchestrator + state machine"]
+        Specialists["ADK specialists: mobility, market/analytics, pricing"]
+        Working["Working memory (Redis, TTL)"]
+        Worker --> Orchestrator --> Specialists
+        Worker --- Working
+    end
+
+    Redis -->|"3. Consume job"| Worker
+    Worker -->|"events + COMPLETED/FAILED result"| DB
+
+    subgraph MCP ["MCP Domain Tool Servers (Streamable HTTP)"]
         Fare["Fare MCP (:3001)"]
         Analytics["Analytics MCP (:3002)"]
         Mobility["Mobility MCP (:3003)"]
+        Memory["Memory MCP (:3004) — trusted scope headers"]
     end
 
-    subgraph Execution ["Background Worker"]
-        Worker["Agent Worker (apps/agent-worker)"]
-    end
+    Specialists -->|"typed MCP tools"| Fare
+    Specialists --> Mobility
+    Specialists --> Analytics
+    Orchestrator -->|"recall/candidate (best-effort)"| Memory
 
-    Redis -->|"3. Consume Job (BullMQ)"| Worker
-    Worker -->|"4. Update Status (PROCESSING)"| DB
-    Worker -->|"5. MCP: get_trips_near_point"| Mobility
-    Worker -->|"6. MCP: estimate_fare"| Fare
-    Worker -->|"7. Update Record (COMPLETED or FAILED)"| DB
-
-    Mobility -->|"PostGIS Spatial Queries"| DB
-    Fare -->|"HTTP POST /predict/fare"| ML["FastAPI ML Stub (services/ml-service)"]
-    Analytics -->|"Aggregate SQL Queries"| DB
+    Fare -->|"POST /v1/predict/fare, /v1/explain/fare, /v1/anomalies/score"| ML["FastAPI (services/ml-service) — versioned model"]
+    ML --- Artifact[("artifacts/fare_model_v1.0.0-synthetic25k.joblib")]
+    Mobility -->|"PostGIS spatial SQL"| DB
+    Analytics -->|"aggregate SQL"| DB
+    Memory -->|"scoped CRUD + vector search"| DB
 ```
+
+**Naming note:** the orchestrator is an auditable TypeScript state machine; the
+specialists are the ADK `LlmAgent`s. `orchestration.agentModel` reports the *specialist*
+model (`mock-deterministic-v1` or the configured Gemini model). MCP tools are exposed to
+ADK through `AdkMcpToolAdapter` wrapping `McpClientService` — ADK's `MCPToolset` is not
+used (see the closed tracked exception in
+`docs/designs/phase-1-mcp-tools.md` §7.3/§11.2).
 
 ### Workspace Layout
 
 | Path | Package / Service | Responsibility |
 |---|---|---|
-| `apps/api` | `@ridemind/api` (NestJS) | HTTP ingress, `x-api-key` guard, Zod validation filter, SHA-256 payload hashing, `Idempotency-Key` handling, BullMQ producer. |
-| `apps/agent-worker` | `@ridemind/agent-worker` (NestJS) | BullMQ consumer, `McpClientService` bridge to MCP servers, `QueueEvents` terminal failure listener. |
-| `apps/mcp-servers/fare` | `@ridemind/mcp-fare` | MCP server wrapping ML service: `estimate_fare`, `get_model_info`, `score_fare_anomaly`, `explain_fare_estimate`. Port `127.0.0.1:3001`. |
-| `apps/mcp-servers/analytics` | `@ridemind/mcp-analytics` | MCP server for read-only aggregate queries: `get_trip_summary`, `compare_time_periods`, `get_fare_distribution`, `get_top_pickup_areas`, `get_trip_cohort`. Port `127.0.0.1:3002`. |
-| `apps/mcp-servers/mobility` | `@ridemind/mcp-mobility` | MCP server for PostGIS spatial queries: `get_trips_near_point`, `get_pickup_hotspots`, `compare_area_activity`, `calculate_trip_distance`. Port `127.0.0.1:3003`. |
-| `services/ml-service` | FastAPI (Python 3.11) | Contract-first ML stub (`/health`, `/models/info`, `/predict/fare`) with env-driven failure simulation (`ENABLE_TEST_TOGGLES`). |
-| `packages/contracts` | `@ridemind/contracts` | Shared MCP tool input/output Zod schemas, TypeScript types, `haversineDistanceMiles`, BullMQ job & `DecisionSupportTrace` contracts. |
-| `packages/database` | `@ridemind/database` | Prisma 6.0.1 schema, PostGIS/pgvector migrations, `pg` pool with `DB_STATEMENT_TIMEOUT_MS`, idempotent 25k-row CSV seeder (`SEED_CSV`). |
-| `packages/tsconfig` | `@ridemind/tsconfig` | Shared base and NestJS TypeScript configurations. |
-| `data/seeds` | Seed Data | Generated 25,000-row synthetic test dataset (`synthetic_25k.csv`). |
+| `apps/api` | `@ridemind/api` (NestJS) | HTTP ingress, `x-api-key` guard, Zod validation, SHA-256 canonical payload hashing, `Idempotency-Key` handling, BullMQ producer. |
+| `apps/agent-worker` | `@ridemind/agent-worker` (NestJS) | BullMQ consumer, deterministic orchestrator, three ADK specialists, `McpClientService`/`AdkMcpToolAdapter`, memory client, working memory, `QueueEvents` failure listener. |
+| `apps/mcp-servers/fare` | `@ridemind/mcp-fare` | MCP wrapper over the versioned ML service: `estimate_fare`, `get_model_info`, `score_fare_anomaly`, `explain_fare_estimate`. Port `127.0.0.1:3001`. |
+| `apps/mcp-servers/analytics` | `@ridemind/mcp-analytics` | Read-only aggregate tools: `get_trip_summary`, `compare_time_periods`, `get_fare_distribution`, `get_top_pickup_areas`, `get_trip_cohort`. Port `127.0.0.1:3002`. |
+| `apps/mcp-servers/mobility` | `@ridemind/mcp-mobility` | PostGIS spatial tools: `get_trips_near_point`, `get_pickup_hotspots`, `compare_area_activity`, `calculate_trip_distance`. Port `127.0.0.1:3003`. |
+| `apps/mcp-servers/memory` | `@ridemind/mcp-memory` | Five scope-bound memory tools: `search_memory`, `save_memory_candidate`, `get_investigation_history`, `get_procedure`, `forget_memory`. Port `127.0.0.1:3004`. |
+| `services/ml-service` | FastAPI (Python 3.11) | Versioned fare inference, explanation and anomaly scoring; deterministic training pipeline; env-gated failure simulation. |
+| `packages/contracts` | `@ridemind/contracts` | Zod tool schemas/types, generated ML types, `haversineDistanceMiles`, BullMQ job and `DecisionSupportTrace` contracts. |
+| `packages/database` | `@ridemind/database` | Prisma 6 schema, PostGIS/pgvector migrations, memory repository, bounded `pg` pool, idempotent 25k CSV seeder. |
+| `data/seeds` | Seed data | Committed 25,000-row **synthetic** dataset (`synthetic_25k.csv`). |
 
 ---
 
 ## Quickstart
 
-### Option 1: Full Containerized Demo (`--profile demo`)
+### Option 1: Full containerized demo (`--profile demo`)
 
-Runs PostgreSQL (PostGIS + pgvector), Redis, one-shot `migrate-seed`, FastAPI ML stub, three MCP servers, NestJS API, and Agent Worker in Docker:
+Runs PostgreSQL (PostGIS + pgvector), Redis, one-shot `migrate-seed`, the ML service,
+four MCP servers, the NestJS API, and the agent worker in Docker:
 
 ```bash
 cp .env.example .env
-docker compose --profile demo up --build
+docker compose --profile demo up -d --build
 ```
 
-- `migrate-seed` automatically runs `prisma migrate deploy` and idempotently seeds 25,000 synthetic trips (from `SEED_CSV`, defaulting to `data/seeds/synthetic_25k.csv`), then exits with code `0`.
-- Everything starts with an **empty trips table** until `migrate-seed` completes. No CSV download is required — the seed file is included in the repository.
-- `api` is exposed on `http://localhost:3000`, `ml-service` on `http://localhost:8000`.
-- MCP servers are exposed on `127.0.0.1` only:
-  - Fare MCP: `http://127.0.0.1:3001` (`FARE_MCP_URL=http://127.0.0.1:3001/mcp`)
-  - Analytics MCP: `http://127.0.0.1:3002` (`ANALYTICS_MCP_URL=http://127.0.0.1:3002/mcp`)
-  - Mobility MCP: `http://127.0.0.1:3003` (`MOBILITY_MCP_URL=http://127.0.0.1:3003/mcp`)
-- **Port `5432` already in use?** Set `POSTGRES_PORT` in `.env` **and** update the matching port in `DATABASE_URL` (e.g., `POSTGRES_PORT=5434` and `localhost:5434`).
-- **`MCP_AUTH_TOKEN`** is empty by default (`""`) for development-only bypass. In production (`NODE_ENV=production`), a non-empty token is required.
+- `migrate-seed` runs `prisma migrate deploy` and idempotently seeds 25,000 synthetic
+  trips from `SEED_CSV` (default `data/seeds/synthetic_25k.csv`), then exits `0`.
+- The ML image **trains the committed artifact at build time** from that same CSV; there
+  is no runtime training and no network dataset download.
+- API: `http://localhost:3000`; ML: `http://localhost:8000` (`/ready`, `/v1/models/active`).
+- MCP servers bind to `127.0.0.1` only: fare `:3001`, analytics `:3002`, mobility `:3003`, memory `:3004`.
+- **Port `5432` already in use?** Set `POSTGRES_PORT` in `.env` **and** update the matching
+  port in `DATABASE_URL` (e.g. `POSTGRES_PORT=5434` and `localhost:5434`). The same rule
+  applies to `REDIS_PORT` and `*_MCP_PORT` vs `*_MCP_URL`.
+- `MCP_AUTH_TOKEN` is empty by default (development-only bypass). In
+  `NODE_ENV=production`, a non-empty token is required at startup.
 
 Convenience scripts:
+
 ```bash
 pnpm demo:up      # docker compose --profile demo up -d --build
 pnpm demo:down    # docker compose --profile demo down
 pnpm demo:logs    # docker compose --profile demo logs -f
 ```
 
-### Option 2: Host-Based Local Development
-
-Start only the backing infrastructure (`postgres` and `redis`) in Docker and run services on the host:
+### Option 2: Host-based local development
 
 ```bash
 cp .env.example .env
-docker compose up -d
+docker compose up -d                 # postgres + redis only
 pnpm install
+set -a; . ./.env; set +a            # Prisma CLI needs the root .env exported
 pnpm db:migrate
 pnpm db:seed
 ```
 
-Then start the services in separate terminals:
+Then, in separate terminals:
 
 ```bash
-# Terminal 1: FastAPI ML stub
-cd services/ml-service && uvicorn app.main:app --host 0.0.0.0 --port 8000
+# Terminal 1: train once, then serve the versioned artifact
+cd services/ml-service
+python3 -m ml.train --dataset ../../data/seeds/synthetic_25k.csv --output-dir artifacts
+uvicorn app.main:app --host 0.0.0.0 --port 8000
 
-# Terminal 2: Fare MCP server (:3001)
-pnpm --filter @ridemind/mcp-fare start
+# Terminals 2–5: four MCP servers
+pnpm --filter @ridemind/mcp-fare start       # :3001
+pnpm --filter @ridemind/mcp-analytics start  # :3002
+pnpm --filter @ridemind/mcp-mobility start   # :3003
+pnpm --filter @ridemind/mcp-memory start     # :3004
 
-# Terminal 3: Analytics MCP server (:3002)
-pnpm --filter @ridemind/mcp-analytics start
-
-# Terminal 4: Mobility MCP server (:3003)
-pnpm --filter @ridemind/mcp-mobility start
-
-# Terminal 5: NestJS API
+# Terminals 6–7: API and worker
 pnpm --filter api start:dev
-
-# Terminal 6: Agent Worker
 pnpm --filter agent-worker start:dev
 ```
 
-> **Note:** If you change `*_MCP_PORT` in `.env`, update the matching `*_MCP_URL` to use the same port number.
+> Host Python requires `fastapi`, `uvicorn`, `pydantic`, `scikit-learn`, `pandas`,
+> `joblib`, `tzdata` (see `services/ml-service/pyproject.toml`). If you change any
+> `*_MCP_PORT`, update the matching `*_MCP_URL`. If you change `ML_SERVICE_PORT`,
+> update `ML_SERVICE_URL` too (the container's internal port stays `8000`).
+
+---
+
+## Configuration highlights
+
+| Variable | Default (`.env.example`) | Purpose |
+|---|---|---|
+| `LLM_PROVIDER` | `mock` | `mock` is deterministic and key-free; `gemini` needs `GEMINI_API_KEY`. |
+| `AGENT_MODEL` | `gemini-2.5-flash` | Specialist model when `LLM_PROVIDER=gemini`. |
+| `AGENT_MAX_STEPS` / `AGENT_MAX_TOKENS` / `AGENT_TIMEOUT_MS` | `8` / `16000` / `15000` | Per-run budgets. |
+| `MEMORY_MCP_URL` / `MEMORY_MCP_PORT` | `http://localhost:3004/mcp` / `3004` | Memory MCP endpoint; worker builds trusted scope headers from config, never tool input. |
+| `WORKING_MEMORY_TTL_SECONDS` | `3600` | Redis working-state expiry. |
+| `MCP_TIMEOUT_MS` / `ML_TIMEOUT_MS` | `5000` / `3000` | Per-call timeouts. |
+| `DB_STATEMENT_TIMEOUT_MS` | `3000` | Query timeout (migrations/seed excluded). |
+| `MCP_AUTH_TOKEN` | empty | Dev bypass; required non-empty in production. |
+| `API_KEY_HASH` | hash of `rm_dev_test_key_12345` | Constant-time API key check. |
+| `ENABLE_TEST_TOGGLES` / `SIMULATE_FAILURE` | `false` / empty | E2E-only failure injection; inert unless both configured. |
+
+All credentials and URLs are defined once in `.env`/`.env.example` and referenced by
+compose. No secrets are committed.
 
 ---
 
@@ -131,34 +179,26 @@ pnpm --filter agent-worker start:dev
 
 ### Authentication
 
-All `/api/v1/*` endpoints require an `x-api-key` header. The API computes `sha256(x-api-key)` and performs a constant-time comparison against `API_KEY_HASH` from `.env`.
-
-- **Default demo key (`.env.example`):** `rm_dev_test_key_12345`
-
-### MCP Server Authentication
-
-All MCP servers authenticate requests via a single-valued `x-mcp-token` header. `MCP_AUTH_TOKEN` controls the expected token:
-- **Development (`NODE_ENV != 'production'`):** Empty string bypasses authentication.
-- **Production (`NODE_ENV = 'production'`):** Non-empty token required; server refuses to start otherwise.
+All `/api/v1/*` endpoints require `x-api-key`. The API hashes with SHA-256 and compares
+in constant time against `API_KEY_HASH`. MCP servers use `x-mcp-token`; the memory MCP
+additionally requires `x-ridemind-scope-type` and `x-ridemind-scope-id` (from trusted
+caller config — memory tools cannot widen their scope).
 
 ### Endpoints
 
 | Method & Path | Auth | Description |
 |---|---|---|
-| `GET /health` | None | Health status for PostgreSQL and Redis connectivity. |
-| `POST /api/v1/investigations` | `x-api-key` | Validates payload with Zod, persists `PENDING` investigation, enqueues BullMQ job. Supports optional `Idempotency-Key`. |
-| `GET /api/v1/investigations/:id` | `x-api-key` | Returns investigation status (`PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`) and `DecisionSupportTrace` result. |
+| `GET /health` | None | Health of PostgreSQL and Redis. |
+| `POST /api/v1/investigations` | `x-api-key` | Zod validation, persist `PENDING`, enqueue BullMQ job. Optional `Idempotency-Key`. |
+| `GET /api/v1/investigations/:id` | `x-api-key` | Status (`PENDING`/`PROCESSING`/`COMPLETED`/`FAILED`) and enriched `DecisionSupportTrace`. |
+| `GET /v1/models/active`, `GET /v1/models/info` | internal | Active model version, metrics, features, known skew. |
+| `POST /v1/predict/fare` | internal | Versioned fare prediction with auditable `calculated_features`. |
+| `POST /v1/explain/fare`, `POST /v1/anomalies/score` | internal | Model feature contributions; model-relative anomaly scores. |
+| `GET /health`, `GET /ready` (ML) | internal | Model readiness; `503` when no artifact is loaded. |
 
-#### Idempotency & Status Codes (`POST /api/v1/investigations`)
-
-- **`202 Accepted`**: New investigation created (or replay of an in-progress `PENDING`/`PROCESSING` key).
-- **`200 OK`**: Replay of an identical `Idempotency-Key` + payload that already reached `COMPLETED`.
-- **`400 Bad Request`**: Zod payload validation failure.
-- **`401 Unauthorized`**: Missing or invalid `x-api-key`.
-- **`409 Conflict`**: `Idempotency-Key` reused with a different request payload.
-- **`422 Unprocessable Entity`**: Replay of an `Idempotency-Key` whose investigation previously `FAILED`.
-
-#### Example Request
+Status codes for `POST /api/v1/investigations`: `202` new/in-progress replay, `200`
+identical replay after `COMPLETED`, `400` validation failure, `401` auth failure, `409`
+key reused with a different payload, `422` replay of a previously `FAILED` investigation.
 
 ```bash
 curl -s -X POST http://localhost:3000/api/v1/investigations \
@@ -166,59 +206,53 @@ curl -s -X POST http://localhost:3000/api/v1/investigations \
   -H "x-api-key: rm_dev_test_key_12345" \
   -H "Idempotency-Key: demo-trip-001" \
   -d '{
-    "pickup_longitude": -73.9851,
-    "pickup_latitude": 40.7484,
-    "dropoff_longitude": -73.9855,
-    "dropoff_latitude": 40.7489,
-    "pickup_datetime": "2026-11-24T10:00:00.000Z",
+    "pickup_longitude": -73.987694,
+    "pickup_latitude": 40.745518,
+    "dropoff_longitude": -73.96747,
+    "dropoff_latitude": 40.755774,
+    "pickup_datetime": "2015-01-20T15:00:00.000Z",
     "passenger_count": 1
   }'
+# then poll GET /api/v1/investigations/<id> with the same x-api-key
 ```
 
-Poll the returned `statusUrl`:
+### Contract generation
+
+TypeScript ML types are generated from the live FastAPI OpenAPI schema:
 
 ```bash
-curl -s http://localhost:3000/api/v1/investigations/<investigationId> \
-  -H "x-api-key: rm_dev_test_key_12345"
+pnpm generate:contracts   # scripts/export-openapi.py -> openapi-typescript -> tsc -b
 ```
 
-### Contract Generation
-
-TypeScript types in `packages/contracts/src/ml-contracts.ts` are generated directly from the FastAPI OpenAPI schema:
-
-```bash
-pnpm generate:contracts
-```
+MCP tool schemas live in `packages/contracts/src/mcp/*` and are the single source of
+truth for server, client and worker validation.
 
 ---
 
 ## Testing
 
-### Unit & Integration Tests
-
 ```bash
-# Workspace TypeScript unit & integration tests
-pnpm test
+set -a; . ./.env; set +a
+docker compose up -d postgres redis
 
-# FastAPI ML service tests
-cd services/ml-service && pytest
-
-# Seed extraction script tests
-pytest scripts/tests/
+pnpm test                            # 193 tests across 8 packages
+pnpm --filter api test:e2e           # 9 tests: happy path, idempotency, auth, validation, 2 failure paths
+cd services/ml-service && python3 -m pytest   # 16 tests: training + versioned API
+pnpm -r build                        # all TypeScript packages
 ```
 
-### End-to-End & Failure Injection Suite
+The E2E suite starts the **real** trained ML service on port 18001 plus in-process MCP
+servers, and asserts the happy-path trace reports `modelVersion: v1.0.0-synthetic25k`
+and `is_stub: false`. If the Docker demo worker is running it can steal jobs from the
+host test worker; stop it first with `docker compose --profile demo stop agent-worker`
+(keep Postgres and Redis up), then re-run `pnpm --filter api test:e2e`.
 
-Requires PostgreSQL and Redis running (`docker compose up -d`). The E2E suite starts in-process MCP servers (fare + mobility), spawns the FastAPI ML stub, and verifies:
-- Happy-path completion via MCP tools
-- Idempotency (`200`/`409`/`422`)
-- Auth (`401`)
-- Validation (`400`)
-- 3-attempt BullMQ retry exhaustion + `FAILED` DB stamping for `SIMULATE_FAILURE="timeout"` and `SIMULATE_FAILURE="500"`
+> `packages/database/test/seed.spec.ts` force-reseeds the dev DB with a 210-row fixture.
+> Restore the demo dataset afterwards with
+> `node packages/database/dist/seed.js --force` (after `pnpm --filter @ridemind/database build`).
 
-```bash
-pnpm test:e2e
-```
+Design documents, phase scope, compliance with `docs/standards/spec-checklist.md`, and
+current verification results are in `docs/designs/SITEMAP.md` and `handoffs/handoff.md`.
 
 ---
 
@@ -226,9 +260,18 @@ pnpm test:e2e
 
 | Phase | Milestone | Focus | Status |
 |---|---|---|---|
-| **Phase 0** | **Repository & Local Foundation** | Monorepo, Docker Compose, PostGIS + synthetic 25k seed, NestJS API, BullMQ worker, FastAPI ML stub, E2E failure suite | **Complete** |
-| **Phase 1** | **Data & MCP Domain Tools** | Domain MCP servers (Fare, Analytics, Mobility), PostGIS & aggregate query tools, worker refactored to call MCP tools | **Complete** |
-| **Phase 2** | **ADK Orchestrator & Specialist Agents** | Google ADK TypeScript runtime, investigation state machine, specialist agents | Planned |
-| **Phase 3** | **Memory & Guardrails** | Long-term episodic/semantic memory, pgvector embeddings, procedural playbooks, injection defenses | Planned |
-| **Phase 4** | **Fare ML Vertical Slice** | Feature preprocessing, scikit-learn model training, real FastAPI inference replacing stub | Planned |
-| **Phase 5** | **Hardening & Portfolio Demo** | Evaluation harness, stale-investigation sweeper cron, end-to-end portfolio walk-through | Planned |
+| **Phase 0** | Repository & Local Foundation | Monorepo, Docker Compose, PostGIS + synthetic 25k seed, NestJS API, BullMQ worker, FastAPI stub, E2E failure suite | **Complete** |
+| **Phase 1** | Data & MCP Domain Tools | Fare/Analytics/Mobility MCP servers, PostGIS and aggregate tools, worker MCP refactoring | **Complete** |
+| **Phase 2** | ADK Orchestrator & Specialist Agents | Three ADK specialists, deterministic orchestrator/state machine, evidence-linked trace | **Implemented** |
+| **Phase 3** | Memory & Guardrails | Memory MCP, pgvector episodic memory, trusted scope headers, Redis working memory, durable events | **Implemented** |
+| **Phase 4** | Fare ML Vertical Slice | Shared features, versioned scikit-learn artifact on synthetic 25k, versioned FastAPI inference/explain/anomaly routes | **Implemented** |
+| **Phase 5** | Hardening & Portfolio Demo | Evaluation harness, stale-investigation sweeper, tenant scope, portfolio walk-through | Planned |
+
+## Known limitations
+
+- Fare metrics come from a **synthetic** holdout and do not generalize to real NYC TLC trips.
+- Training uses metered route distance; callers without a route get a straight-line
+  haversine fallback. This train/serve skew is documented in `active.json` and echoed in
+  `calculated_features` (see `docs/designs/phase-4-fare-ml.md` §3).
+- The public API uses one shared `x-api-key`; there is no tenant/user isolation yet.
+- Crashed workers can leave `PROCESSING` rows; an automatic sweeper is planned for Phase 5.

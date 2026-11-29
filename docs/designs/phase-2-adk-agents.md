@@ -2,7 +2,7 @@
 
 * **Author:** Akarsha Fernando
 * **Date:** 2026-11-28
-* **Status:** Draft (Ready for EGM Review)
+* **Status:** Implemented (reviewed; see the implementation notes in §5.1 and §7.6)
 
 ---
 
@@ -14,9 +14,9 @@ To maintain strict alignment across all design and implementation artifacts, Pha
 |---|---|---|---|---|
 | **Phase 0** | **Repository and Local Foundation** | **API Foundation** | Monorepo layout, Docker Compose (Postgres + Redis), NestJS API, BullMQ worker, stub ML service, 25k seed (`synthetic_25k.csv`). | **Complete** |
 | **Phase 1** | **Data & MCP Domain Tools** | **Data + Tools** | Typed, bounded MCP servers (`apps/mcp-servers/fare`, `analytics`, `mobility`), PostGIS & aggregate query tools, temporary worker MCP bridge. | **Complete** |
-| **Phase 2** | **ADK Orchestrator & Specialist Agents** *(This Document)* | **Multi-Agent Engine** | Google ADK TypeScript runtime, investigation state machine, orchestrator, specialist agents (Mobility, Market/Analytics, Pricing). | **Active** |
-| **Phase 3** | **Memory & Guardrails** | **Memory Layers** | Memory MCP server (`:3004`), long-term episodic/semantic memory, pgvector embeddings, procedural playbooks, injection defenses. | Planned |
-| **Phase 4** | **Fare ML Vertical Slice** | **Real ML & Analytics** | Real feature preprocessing, scikit-learn model training, FastAPI inference replacing stub. | Planned |
+| **Phase 2** | **ADK Orchestrator & Specialist Agents** *(This Document)* | **Multi-Agent Engine** | Google ADK TypeScript runtime, investigation state machine, deterministic orchestrator, specialist agents (Mobility, Market/Analytics, Pricing). | **Implemented** |
+| **Phase 3** | **Memory & Guardrails** | **Memory Layers** | Memory MCP server (`:3004`), long-term episodic/semantic memory, pgvector embeddings, procedural playbooks, injection defenses. | **Implemented** (see `phase-3-memory-guardrails.md`) |
+| **Phase 4** | **Fare ML Vertical Slice** | **Real ML & Analytics** | Real feature preprocessing, scikit-learn model training, FastAPI inference replacing stub. | **Implemented** (see `phase-4-fare-ml.md`) |
 | **Phase 5** | **Hardening & Portfolio Demonstration** | **Verification & Polish** | End-to-end integration suite, evaluation harness, stale-investigation sweeper cron, portfolio walk-through. | Planned |
 
 ---
@@ -87,6 +87,12 @@ flowchart TB
     Worker -->|"Persist Investigation Record"| DB[("PostgreSQL 16")]
 ```
 
+> **Implementation naming note:** the diagram's "Investigation Orchestrator Agent" is a
+> **deterministic TypeScript state machine**, not an ADK `LlmAgent`. Only the three
+> specialists are ADK `LlmAgent`s. `orchestration.agentModel` reports the *specialist*
+> model (`mock-deterministic-v1` in offline runs, or the configured Gemini model), not
+> the orchestrator. This wording is used consistently in the README and handoff.
+
 ### 3.2 Specialist Agents
 
 1. **Mobility Specialist Agent:**
@@ -140,6 +146,10 @@ In Phase 2, Google ADK TypeScript runtime provides native tool abstractions. To 
 - ADK agents interact with MCP servers through an `AdkMcpToolAdapter` that wraps `McpClientService` / Streamable HTTP transports.
 - Each MCP tool definition is converted directly into an ADK `FunctionDeclaration` / `CallableTool` using the tool's input schema from `@ridemind/contracts`.
 - This decouples ADK's internal schema parsing from the MCP transport layer, resolving any Zod v3 vs v4 or MCP SDK v1 vs v2 package mismatches.
+- **Entry-gate outcome:** ADK's `MCPToolset` is **not used**. Worker unit tests, the
+  9-case API E2E suite and the live Docker demo all exercise the adapter path over
+  Streamable HTTP, so the Phase 1 tracked exception is closed by choosing this adapter
+  rather than by adding an `MCPToolset` test. The v1 SDK `^1.32.2` pin is accepted.
 
 ### 5.2 Agent Execution Lifecycle
 
@@ -239,6 +249,10 @@ export interface DecisionSupportTraceV2 extends DecisionSupportTrace {
 
 ### 7.3 §3. Data & Storage
 - Database schema in `packages/database/prisma/schema.prisma` stores the trace in the existing `result_summary` JSONB column. No breaking database migrations required.
+- `steps`/`stateTransitions` returned by the orchestrator are **not** stored inside
+  `result_summary`. Phase 3 persists them as durable rows in `investigation_events`
+  (`STATE_TRANSITION`, `STEP_COMPLETED`, `ATTEMPT_STARTED`, `ATTEMPT_FAILED`), which is
+  the implemented answer to blueprint §13.2/§17.
 - Test suites run against safe database guards (`assertSafeTestDatabase`) on deterministic fixture rows.
 
 ### 7.4 §4. Cross-Service Contracts
@@ -252,8 +266,11 @@ export interface DecisionSupportTraceV2 extends DecisionSupportTrace {
 ### 7.6 §7. Ops & Testing
 - **Configuration:** New environment variables added to `.env.example`:
   - `GEMINI_API_KEY`: Google Gemini API key (optional in test mode).
-  - `LLM_PROVIDER`: `gemini` (production/dev) or `mock` (unit/integration tests).
+  - `LLM_PROVIDER`: `mock` (demo/CI default; deterministic and key-free) or `gemini`
+    (live specialists; requires `GEMINI_API_KEY`).
+  - `AGENT_MODEL`: Specialist model used with `gemini` (default: `gemini-2.5-flash`).
   - `AGENT_MAX_STEPS`: Max steps per run (default: `8`).
+  - `AGENT_MAX_TOKENS`: Token budget per run (default: `16000`); read by the model factory/budgets.
   - `AGENT_TIMEOUT_MS`: Overall agent timeout (default: `15000`).
 - **Testing Requirements:**
   - Unit tests for each specialist prompt and tool adapter.

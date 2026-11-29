@@ -156,6 +156,16 @@ flowchart TB
 * **Compatibility & Blocker Analysis:** v2 is preferred *if* interoperability with `@google/adk`'s `MCPToolset` over Streamable HTTP is verified. However, `@google/adk` is not yet installed in this repository (deferred to Phase 2), so live `MCPToolset` ↔ v2 server interoperability is **unverified**. Upstream `@google/adk` (`google/adk-js`) targets `@modelcontextprotocol/sdk` `^1.x` for `MCPToolset` / `MCPSessionManager`, and this monorepo (`apps/api`, `@ridemind/contracts`) currently pins `zod: ^3.24.1` (whereas v2 Standard Schema examples target Zod v4+, and mixing Zod v3/v4 in pnpm triggers `TS2589` type instantiation errors).
 * **Decision (Tracked Exception):** Phase 1 pins `@modelcontextprotocol/sdk` `^1.32.2` as a **temporary, explicitly tracked exception** (alongside `express` `^5.3.0`, matching `@types/express: ^5.0.0` in `apps/api`). **ADK compatibility is not claimed as verified in Phase 1.** When `@google/adk` is installed in Phase 2, an entry-gate integration test must verify `MCPToolset` over Streamable HTTP and evaluate migrating `apps/mcp-servers/*` to the v2 modular packages (and Zod v4 if compatible).
 
+  > **Resolution (Phase 2, 2026-11-29):** the entry gate was executed and the
+  > `MCPToolset` path was **deliberately not adopted**. Phase 2 uses
+  > `AdkMcpToolAdapter` + `McpClientService` (`@modelcontextprotocol/sdk` `^1.32.2`,
+  > Streamable HTTP) to expose each contract-defined MCP tool as an ADK
+  > `FunctionDeclaration`. Unit tests, the full 9-case API E2E suite and the live
+  > Docker demo all pass over that path, so the interoperability requirement is met
+  > without an `MCPToolset` gate test or a v2/Zod-4 migration. The v1 SDK pin is
+  > therefore **accepted, not pending**: see `phase-2-adk-agents.md` §5.1. Revisit only
+  > if the platform needs ADK-managed MCP sessions.
+
 * Server imports:
   ```typescript
   import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -938,7 +948,7 @@ Each step is scoped to a single commit, touches one layer, includes unit/integra
 |---|---|---|---|---|
 | **P0 — Timestamp correctness** | Use `($1::timestamptz AT TIME ZONE 'America/New_York')` for half-open `[startDate, endDate)` filters on `TIMESTAMP(3)`; define query contract as NYC wall-clock ranges; document that absolute UTC-instant filtering across the DST fall-back hour is not supported; demonstrate with `[2015-11-01T05:30:00Z, 2015-11-01T06:30:00Z)` test | §7.4 (Common Rules, Analytics #1–5, Mobility #2) | Integration tests in Step 3 & Step 4 covering winter (`EST`), summer (`EDT`), half-open boundary, DST boundary, and `[2015-11-01T05:30:00Z, 2015-11-01T06:30:00Z)` degenerate-interval demonstration test | **CONDITIONAL PASS** — query contract (NYC wall-clock ranges) is explicit; UTC-instant limitation is documented and tested; full PASS requires implementer to confirm degenerate-interval test returns `tripCount: 0` |
 | **P1 — Docker exposure** | Bind Compose host MCP ports to `127.0.0.1`; confirm no other public MCP ports; keep empty `MCP_AUTH_TOKEN` bypass dev-only | §7.3, §7.6, §9, §10 (Step 6) | `docker-compose.yml` inspection + Step 6 `--profile demo` smoke check + `401` / production startup guard tests | **PASS** |
-| **SDK v1 vs v2 decision** | Compare v1 maintenance vs v2 modular packages; document `@google/adk` `MCPToolset` & `zod ^3.24.1` blocker; track v1 `^1.32.2` as temporary exception without claiming ADK compat | §7.3, §10 (Step 2, Step 5) | Phase 1 build/tests against `^1.32.2`; Phase 2 entry-gate ADK `MCPToolset` Streamable HTTP interoperability test | **TRACKED EXCEPTION** |
+| **SDK v1 vs v2 decision** | Compare v1 maintenance vs v2 modular packages; document `@google/adk` `MCPToolset` & `zod ^3.24.1` blocker; track v1 `^1.32.2` as temporary exception without claiming ADK compat | §7.3, §10 (Step 2, Step 5) | Phase 1 build/tests against `^1.32.2`; Phase 2 entry gate resolved by `AdkMcpToolAdapter` + `McpClientService` (no `MCPToolset`), verified by worker unit tests, 9-case E2E and the live demo | **CLOSED IN PHASE 2** — v1 pin accepted; see §7.3 resolution note and `phase-2-adk-agents.md` §5.1 |
 | **DB query cancellation** | Document `Promise.all` non-cancellation & bounded `3000ms` `DB_STATEMENT_TIMEOUT_MS` behavior; omit `pg_cancel_backend` | §7.4 (`compare_time_periods`, `get_trips_near_point`, `compare_area_activity`), §7.5 | Step 3 & Step 4 integration tests for `Promise.all` sibling query failure and HTTP request abort mid-flight | **PASS** |
 | **BullMQ MCP retry budget** | Derive maximum configured MCP retry budget from `attempts: 3`, `BULLMQ_BACKOFF_DELAY_MS`, and `2 × MCP_TIMEOUT_MS` (`33s` prod, `6.3s` test); note budget covers MCP calls only | §7.5, §10 (Step 5) | Step 5 integration test (`MCP_TIMEOUT_MS=1000`, `BULLMQ_BACKOFF_DELAY_MS=100`, Jest timeout `10000ms`) | **PASS** |
 | **Pagination drift** | Document `LIMIT/OFFSET` deterministic `ORDER BY` + static `synthetic_25k.csv` assumption & keyset migration path | §7.4 (`get_trip_cohort`, `get_trips_near_point`) | Step 3 & Step 4 deterministic pagination integration tests | **PASS** |
