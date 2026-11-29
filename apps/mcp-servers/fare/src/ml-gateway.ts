@@ -68,7 +68,7 @@ export class MlGateway {
         code: 'RESPONSE_VALIDATION_ERROR',
         retryable: false,
         statusCode: 502,
-        message: `Invalid ML /predict/fare response: ${parsed.error.message}`,
+        message: `Invalid ML /v1/predict/fare response: ${parsed.error.message}`,
       });
     }
 

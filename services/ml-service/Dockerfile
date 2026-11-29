@@ -9,7 +9,7 @@ WORKDIR /app
 
 COPY services/ml-service/pyproject.toml ./
 
-RUN python3 -c "import tomllib, subprocess; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call(['pip', 'install', '--no-cache-dir', *deps])"
+RUN python3 -c "import tomllib, subprocess; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call(['pip', 'install', '--no-cache-dir', '--retries', '10', '--timeout', '120', *deps])"
 
 COPY services/ml-service/app ./app
 COPY services/ml-service/ml ./ml

@@ -38,6 +38,16 @@ REQUIRED_COLUMNS = (
 )
 
 
+def default_dataset_path() -> Path:
+    """Find the committed seed both in the repo and in the flattened Docker image."""
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        candidate = parent / "data" / "seeds" / "synthetic_25k.csv"
+        if candidate.is_file():
+            return candidate
+    return here.parents[1] / "data" / "seeds" / "synthetic_25k.csv"
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -176,7 +186,7 @@ def main() -> None:
     parser.add_argument(
         "--dataset",
         type=Path,
-        default=Path(__file__).resolve().parents[3] / "data" / "seeds" / "synthetic_25k.csv",
+        default=default_dataset_path(),
     )
     parser.add_argument(
         "--output-dir",

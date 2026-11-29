@@ -7,7 +7,7 @@ import joblib
 import pytest
 
 from ml.features import FEATURE_NAMES, feature_values
-from ml.train import DEFAULT_VERSION, train
+from ml.train import DEFAULT_VERSION, default_dataset_path, train
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DATASET = REPO_ROOT / "data" / "seeds" / "synthetic_25k.csv"
@@ -17,6 +17,10 @@ def test_dataset_exists_and_has_expected_size():
     assert DATASET.is_file(), f"missing committed seed: {DATASET}"
     with DATASET.open(encoding="utf-8") as handle:
         assert sum(1 for _ in handle) == 25_001  # header + 25,000 rows
+
+
+def test_default_dataset_path_resolves_in_repo_layout():
+    assert default_dataset_path().resolve() == DATASET.resolve()
 
 
 def test_features_match_between_training_and_inference():
