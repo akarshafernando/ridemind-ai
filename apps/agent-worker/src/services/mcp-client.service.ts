@@ -1,3 +1,5 @@
+import { performance } from 'node:perf_hooks';
+import { createLogger, metrics } from '@ridemind/observability';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -92,6 +94,7 @@ export class McpClientService {
   private readonly timeoutMs: number;
   private readonly mcpAuthToken: string;
   private readonly servers: Record<McpServerName, ServerState>;
+  private readonly logger = createLogger('mcp-client');
 
   constructor(config: McpClientConfig = {}) {
     this.mcpAuthToken = config.mcpAuthToken ?? process.env.MCP_AUTH_TOKEN ?? '';
@@ -251,9 +254,15 @@ export class McpClientService {
   ): Promise<unknown> {
     const parsedInput = inputSchema.safeParse(input);
     if (!parsedInput.success) {
+      this.logger.warn('tool input rejected', {
+        tool_name: toolName,
+        status: 'skipped',
+        error_code: 'validation_error',
+      });
       throw new UnrecoverableError(`VALIDATION_ERROR: ${parsedInput.error.message}`);
     }
 
+    const startedAt = performance.now();
     try {
       const client = await this.getClient(server);
 
@@ -274,9 +283,29 @@ export class McpClientService {
         timeoutPromise,
       ]);
 
-      return this.parseToolResponse(rawResult, outputSchema);
+      const parsed = this.parseToolResponse(rawResult, outputSchema);
+      this.logger.info(`tool call to ${server} completed`, {
+        tool_name: toolName,
+        duration_ms: roundMs(performance.now() - startedAt),
+        status: 'completed',
+      });
+      return parsed;
     } catch (err) {
+      const code = stableMcpErrorCode(err);
+      metrics.increment('rm_mcp_errors_total', { server, code });
+      this.logger.error(`tool call to ${server} failed`, {
+        tool_name: toolName,
+        duration_ms: roundMs(performance.now() - startedAt),
+        status: 'failed',
+        error_code: code,
+      });
       this.mapCallError(err, () => this.resetClient(server));
+    } finally {
+      metrics.observe(
+        'rm_mcp_tool_duration_ms',
+        performance.now() - startedAt,
+        { server, tool: toolName },
+      );
     }
   }
 
@@ -427,4 +456,25 @@ export class McpClientService {
     this.resetClient('analytics');
     this.resetClient('mobility');
   }
+}
+
+function roundMs(ms: number): number {
+  return Math.round(ms * 100) / 100;
+}
+
+/** Stable snake_case error code from the existing classified error messages. */
+function stableMcpErrorCode(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const bracketed = message.match(/\[([A-Z0-9_]+)\]/);
+  if (bracketed) return bracketed[1].toLowerCase();
+  for (const prefix of [
+    'VALIDATION_ERROR',
+    'UNAUTHORIZED',
+    'RESPONSE_VALIDATION_ERROR',
+  ]) {
+    if (message.startsWith(prefix)) return prefix.toLowerCase();
+  }
+  if (message.includes('timed out')) return 'mcp_timeout';
+  if (message.includes('401')) return 'unauthorized';
+  return 'internal_error';
 }

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { UnrecoverableError } from 'bullmq';
+import { createLogger, metrics } from '@ridemind/observability';
 import {
   AgentHypothesis,
   DecisionSupportTraceV2,
@@ -163,6 +165,7 @@ export class InvestigationOrchestrator {
   private readonly agentModel: string;
   private readonly memory: InvestigationOrchestratorOptions['memory'];
   private readonly workingMemory: InvestigationOrchestratorOptions['workingMemory'];
+  private readonly logger = createLogger('orchestrator');
 
   constructor(
     mcpClient: Pick<McpClientService, 'callTool'>,
@@ -203,7 +206,10 @@ export class InvestigationOrchestrator {
     try {
       await action();
     } catch (err) {
-      console.warn(`[InvestigationOrchestrator] ${label} failed: ${errorMessage(err)}`);
+      this.logger.warn(`${label} failed`, {
+        status: 'skipped',
+        error_code: 'best_effort_failure',
+      });
     }
   }
 
@@ -256,9 +262,12 @@ export class InvestigationOrchestrator {
             tokensUsed: 0,
           };
         } catch (err) {
-          console.warn(
-            `[InvestigationOrchestrator] memory recall failed: ${errorMessage(err)}`,
-          );
+          this.logger.warn('memory recall failed', {
+            trace_id: payload.investigationId,
+            investigation_id: payload.investigationId,
+            status: 'skipped',
+            error_code: 'memory_recall_failed',
+          });
           return { value: [] as string[], tokensUsed: 0 };
         }
       });
@@ -451,6 +460,7 @@ export class InvestigationOrchestrator {
       ),
     );
 
+    const startedAt = this.specialists.map(() => performance.now());
     const settled = await Promise.allSettled(
       this.specialists.map((specialist) => specialist.consult(request)),
     );
@@ -465,6 +475,18 @@ export class InvestigationOrchestrator {
 
       if (outcome.status === 'fulfilled') {
         this.completeStep(step, outcome.value.tokensUsed);
+        const durationMs = performance.now() - startedAt[index];
+        metrics.observe('rm_agent_duration_ms', durationMs, {
+          agent: agentLabel(specialist.role),
+        });
+        this.logger.info(`${specialist.role} consultation completed`, {
+          agent_name: agentLabel(specialist.role),
+          duration_ms: Math.round(durationMs * 100) / 100,
+          input_tokens: 0,
+          output_tokens: outcome.value.tokensUsed,
+          total_tokens: outcome.value.tokensUsed,
+          status: 'completed',
+        });
         results.push(outcome.value);
         onTokens(outcome.value.tokensUsed);
         await this.bestEffort('working-memory tool notes', async () => {
@@ -622,6 +644,16 @@ export class InvestigationOrchestrator {
 
     return DecisionSupportTraceV2Schema.parse(trace);
   }
+}
+
+const AGENT_LABELS: Record<SpecialistRole, string> = {
+  mobility: 'MobilitySpecialist',
+  market_analytics: 'MarketAnalyticsSpecialist',
+  pricing: 'PricingSpecialist',
+};
+
+function agentLabel(role: SpecialistRole): string {
+  return AGENT_LABELS[role];
 }
 
 export type { OrchestrationResult, StateTransition, SpecialistRole };

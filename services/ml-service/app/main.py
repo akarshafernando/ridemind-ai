@@ -2,12 +2,19 @@
 
 import asyncio
 import os
+import time
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.model import FareModel, ModelNotReadyError
+from app.observability import (
+    inc_model_load_failure,
+    is_metrics_enabled,
+    observe_inference,
+    render_metrics,
+)
 from app.schemas.predict import (
     ActiveModelResponse,
     AnomalyScoreRequest,
@@ -32,6 +39,7 @@ def load_model() -> Optional[FareModel]:
     try:
         return FareModel.load()
     except (ModelNotReadyError, ValueError, OSError) as exc:
+        inc_model_load_failure()
         print(f"[ml-service] Model not ready: {exc}")
         return None
 
@@ -80,13 +88,16 @@ def _features(model: FareModel, payload: FarePredictionRequest) -> dict[str, Any
 async def predict_fare(payload: FarePredictionRequest) -> FarePredictionResponse:
     await apply_test_toggles()
     model = require_model()
+    started = time.perf_counter()
+    base_fare = model.predict(
+        trip_distance_miles=payload.trip_distance_miles,
+        passenger_count=payload.passenger_count,
+        pickup_datetime=payload.pickup_datetime,
+    )
+    observe_inference(model.version, (time.perf_counter() - started) * 1000)
     return FarePredictionResponse(
         model_version=model.version,
-        base_fare=model.predict(
-            trip_distance_miles=payload.trip_distance_miles,
-            passenger_count=payload.passenger_count,
-            pickup_datetime=payload.pickup_datetime,
-        ),
+        base_fare=base_fare,
         confidence_score=model.confidence_score,
         model_type=model.model_type,
         dataset_version=str(model.metadata.get("dataset", "unknown")),
@@ -109,6 +120,16 @@ async def ready():
             content={"status": "not_ready", "model_version": None, "ready": False},
         )
     return ReadyResponse(status="ready", model_version=MODEL.version, ready=True)
+
+
+@app.get("/metrics", response_class=PlainTextResponse, include_in_schema=False)
+async def prometheus_metrics():
+    if not is_metrics_enabled():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+    return PlainTextResponse(
+        render_metrics(),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 @app.get("/v1/models/active", response_model=ActiveModelResponse)

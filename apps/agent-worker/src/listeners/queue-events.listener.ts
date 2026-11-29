@@ -1,4 +1,5 @@
 import { QueueEvents } from 'bullmq';
+import { createLogger, metrics } from '@ridemind/observability';
 import { PrismaClient } from '@ridemind/database';
 import { stampTerminalFailure } from '../common/terminal-status';
 
@@ -37,6 +38,7 @@ export interface RedisConnection {
 export class QueueEventsListener {
   private readonly queueEvents: QueueEvents;
   private readonly prisma: PrismaClient;
+  private readonly logger = createLogger('queue-events');
 
   constructor(connection: RedisConnection, prisma: PrismaClient) {
     this.prisma = prisma;
@@ -51,31 +53,51 @@ export class QueueEventsListener {
      * that BullMQ will retry (those are only visible on the Worker instance).
      */
     this.queueEvents.on('failed', async ({ jobId, failedReason }) => {
-      console.error(
-        `[QueueEventsListener] Job ${jobId} reached terminal FAILED state: ${failedReason}`,
-      );
+      metrics.increment('rm_queue_jobs_total', { state: 'failed' });
+      const reason = failedReason || 'UNSPECIFIED_JOB_FAILURE';
+      this.logger.error('Job reached terminal FAILED state', {
+        trace_id: jobId || undefined,
+        investigation_id: jobId || undefined,
+        job_id: jobId || undefined,
+        status: 'failed',
+        error_code: stableFailureCode(reason),
+      });
       if (!jobId) {
-        console.error('[QueueEventsListener] Missing jobId; no DB row to stamp');
+        this.logger.warn('Missing jobId; no DB row to stamp', {
+          status: 'skipped',
+        });
         return;
       }
       try {
         const stamped = await stampTerminalFailure(this.prisma, jobId, {
-          reason: failedReason || 'UNSPECIFIED_JOB_FAILURE',
+          reason,
           source: 'queue-events',
         });
         if (stamped) {
-          console.log(`[QueueEventsListener] DB record ${jobId} stamped FAILED`);
+          this.logger.info('DB record stamped FAILED', {
+            trace_id: jobId,
+            investigation_id: jobId,
+            job_id: jobId,
+            status: 'failed',
+          });
         } else {
-          console.warn(
-            `[QueueEventsListener] DB record ${jobId} was terminal before the failure event`,
-          );
+          this.logger.warn('DB record was terminal before the failure event', {
+            trace_id: jobId,
+            investigation_id: jobId,
+            job_id: jobId,
+            status: 'skipped',
+          });
         }
       } catch (err: unknown) {
         // Log but don't rethrow — listener must keep running. The sweeper
         // repairs a row whose terminal write was missed.
-        console.error(
-          `[QueueEventsListener] DB update failed for job ${jobId}: ${String(err)}`,
-        );
+        this.logger.error('DB update failed for terminal job', {
+          trace_id: jobId,
+          investigation_id: jobId,
+          job_id: jobId,
+          status: 'failed',
+          error_code: 'database_update_failed',
+        });
       }
     });
   }
@@ -84,4 +106,13 @@ export class QueueEventsListener {
   async close(): Promise<void> {
     await this.queueEvents.close();
   }
+}
+
+/** Stable snake_case code for logs; the raw reason stays in error_message. */
+function stableFailureCode(reason: string): string {
+  const bracketed = reason.match(/\[([A-Z0-9_]+)\]/);
+  if (bracketed) return bracketed[1].toLowerCase();
+  if (reason.includes('timeout')) return 'timeout';
+  if (reason.includes('VALIDATION_ERROR')) return 'validation_error';
+  return 'job_failed';
 }

@@ -9,7 +9,8 @@
     "start:prod": "node dist/main",
     "test": "jest",
     "test:watch": "jest --watch",
-    "test:cov": "jest --coverage"
+    "test:cov": "jest --coverage",
+    "eval": "LLM_PROVIDER=mock NODE_ENV=test ts-node src/eval/run-eval.ts"
   },
   "dependencies": {
     "@google/adk": "2.5.0",
@@ -17,6 +18,7 @@
     "@nestjs/common": "^10.4.15",
     "@ridemind/contracts": "workspace:*",
     "@ridemind/database": "workspace:*",
+    "@ridemind/observability": "workspace:*",
     "bullmq": "^5.34.12",
     "dotenv": "^16.4.7",
     "ioredis": "^5.4.2",

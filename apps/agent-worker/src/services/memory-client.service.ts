@@ -1,3 +1,5 @@
+import { performance } from 'node:perf_hooks';
+import { metrics } from '@ridemind/observability';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -106,6 +108,7 @@ export class MemoryClientService {
     outputSchema: z.ZodType<T>,
     args: unknown,
   ): Promise<T> {
+    const startedAt = performance.now();
     const input = inputSchema.parse(args);
     const client = await this.getClient();
     let timer: NodeJS.Timeout | undefined;
@@ -128,6 +131,12 @@ export class MemoryClientService {
       return outputSchema.parse(JSON.parse(text));
     } finally {
       if (timer) clearTimeout(timer);
+      if (name === 'search_memory') {
+        metrics.observe(
+          'rm_memory_search_duration_ms',
+          performance.now() - startedAt,
+        );
+      }
     }
   }
 

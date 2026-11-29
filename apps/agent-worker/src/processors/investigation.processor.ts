@@ -1,4 +1,5 @@
 import { Job } from 'bullmq';
+import { createLogger, metrics } from '@ridemind/observability';
 import { getPrismaClient, PrismaClient } from '@ridemind/database';
 import {
   DecisionSupportTraceV2,
@@ -31,6 +32,7 @@ import {
 export class InvestigationProcessor {
   private readonly prisma: PrismaClient;
   private readonly orchestrator: InvestigationOrchestrator;
+  private readonly logger = createLogger('processor');
 
   constructor(
     private readonly mcpClient: McpClientService,
@@ -49,9 +51,16 @@ export class InvestigationProcessor {
     const traceId = investigationId;
     const attempt = job.attemptsMade + 1;
 
-    console.log(
-      `[InvestigationProcessor] Processing job ${job.id} [traceId: ${traceId}] attempt ${attempt}`,
-    );
+    const jobId = job.id === undefined ? undefined : String(job.id);
+    this.logger.info(`Processing job ${jobId ?? 'unknown'} attempt ${attempt}`, {
+      trace_id: traceId,
+      investigation_id: investigationId,
+      job_id: jobId,
+      status: 'started',
+    });
+    const enqueuedAtMs = job.timestamp ?? Date.now();
+    metrics.observe('rm_queue_wait_ms', Math.max(0, Date.now() - enqueuedAtMs));
+    metrics.increment('rm_queue_jobs_total', { state: 'active' });
 
     // ── 1. Claim PROCESSING conditionally ──────────────────────────────────
     // A sweeper may already have stamped FAILED. Never overwrite that row.
@@ -86,9 +95,13 @@ export class InvestigationProcessor {
 
       result = await this.orchestrator.execute(payload, { enqueuedAt });
     } catch (err: unknown) {
-      console.error(
-        `[InvestigationProcessor] [traceId: ${traceId}] Orchestration failed: ${String(err)}`,
-      );
+      this.logger.error('Orchestration failed', {
+        trace_id: traceId,
+        investigation_id: investigationId,
+        job_id: jobId,
+        status: 'failed',
+        error_code: stableErrorCode(err),
+      });
       await this.recordEvent(investigationId, {
         eventType: 'ATTEMPT_FAILED',
         state: 'FAILED',
@@ -126,9 +139,13 @@ export class InvestigationProcessor {
         ],
       });
     } catch (err) {
-      console.warn(
-        `[InvestigationProcessor] Failed to persist investigation events: ${String(err)}`,
-      );
+      this.logger.warn('Failed to persist investigation events', {
+        trace_id: traceId,
+        investigation_id: investigationId,
+        job_id: jobId,
+        status: 'failed',
+        error_code: 'event_persistence_failed',
+      });
     }
 
     // A sweeper may have stamped FAILED while the orchestrator was running.
@@ -148,13 +165,24 @@ export class InvestigationProcessor {
         attempt,
         details: { jobId: job.id ?? null, reason: 'row is terminal' },
       });
-      console.warn(
-        `[InvestigationProcessor] [traceId: ${traceId}] Completion skipped: row is terminal`,
-      );
+      this.logger.warn('Completion skipped: row is terminal', {
+        trace_id: traceId,
+        investigation_id: investigationId,
+        job_id: jobId,
+        status: 'skipped',
+      });
       return trace;
     }
 
-    console.log(`[InvestigationProcessor] [traceId: ${traceId}] Investigation COMPLETED`);
+    metrics.increment('rm_queue_jobs_total', { state: 'completed' });
+    this.logger.info('Investigation COMPLETED', {
+      trace_id: traceId,
+      investigation_id: investigationId,
+      job_id: jobId,
+      model_version: trace.modelInference.modelVersion,
+      total_tokens: trace.orchestration?.totalTokensUsed,
+      status: 'completed',
+    });
     return trace;
   }
 
@@ -181,9 +209,21 @@ export class InvestigationProcessor {
         },
       });
     } catch (err) {
-      console.warn(
-        `[InvestigationProcessor] Failed to persist investigation event: ${String(err)}`,
-      );
+      this.logger.warn('Failed to persist investigation event', {
+        investigation_id: investigationId,
+        status: 'failed',
+        error_code: 'event_persistence_failed',
+      });
     }
   }
+}
+
+/** Bounded stable code for logs; the full error stays in the durable event. */
+function stableErrorCode(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const bracketed = message.match(/\[([A-Z0-9_]+)\]/);
+  if (bracketed) return bracketed[1].toLowerCase();
+  if (message.includes('timeout')) return 'timeout';
+  if (message.includes('VALIDATION_ERROR')) return 'validation_error';
+  return 'orchestration_failed';
 }
