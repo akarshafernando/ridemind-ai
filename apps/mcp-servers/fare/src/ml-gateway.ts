@@ -2,9 +2,15 @@ import {
   EstimateFareInput,
   EstimateFareOutput,
   EstimateFareOutputSchema,
+  ExplainFareEstimateInput,
+  ExplainFareEstimateOutput,
+  ExplainFareEstimateOutputSchema,
   GetModelInfoOutput,
   GetModelInfoOutputSchema,
   McpToolError,
+  ScoreFareAnomalyInput,
+  ScoreFareAnomalyOutput,
+  ScoreFareAnomalyOutputSchema,
   haversineDistanceMiles,
 } from '@ridemind/contracts';
 
@@ -50,7 +56,7 @@ export class MlGateway {
       trip_distance_miles: distanceMiles,
     };
 
-    const raw = await this.fetchJson('/predict/fare', {
+    const raw = await this.fetchJson('/v1/predict/fare', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
@@ -70,7 +76,7 @@ export class MlGateway {
   }
 
   async getModelInfo(): Promise<GetModelInfoOutput> {
-    const raw = await this.fetchJson('/models/info', { method: 'GET' });
+    const raw = await this.fetchJson('/v1/models/info', { method: 'GET' });
 
     const parsed = GetModelInfoOutputSchema.safeParse(raw);
     if (!parsed.success) {
@@ -78,10 +84,48 @@ export class MlGateway {
         code: 'RESPONSE_VALIDATION_ERROR',
         retryable: false,
         statusCode: 502,
-        message: `Invalid ML /models/info response: ${parsed.error.message}`,
+        message: `Invalid ML /v1/models/info response: ${parsed.error.message}`,
       });
     }
 
+    return parsed.data;
+  }
+
+  async explainFare(input: ExplainFareEstimateInput): Promise<ExplainFareEstimateOutput> {
+    const { traceId: _traceId, ...payload } = input;
+    const raw = await this.fetchJson('/v1/explain/fare', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const parsed = ExplainFareEstimateOutputSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new McpDomainError({
+        code: 'RESPONSE_VALIDATION_ERROR',
+        retryable: false,
+        statusCode: 502,
+        message: `Invalid ML /v1/explain/fare response: ${parsed.error.message}`,
+      });
+    }
+    return parsed.data;
+  }
+
+  async scoreAnomalies(input: ScoreFareAnomalyInput): Promise<ScoreFareAnomalyOutput> {
+    const { traceId: _traceId, ...payload } = input;
+    const raw = await this.fetchJson('/v1/anomalies/score', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const parsed = ScoreFareAnomalyOutputSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new McpDomainError({
+        code: 'RESPONSE_VALIDATION_ERROR',
+        retryable: false,
+        statusCode: 502,
+        message: `Invalid ML /v1/anomalies/score response: ${parsed.error.message}`,
+      });
+    }
     return parsed.data;
   }
 

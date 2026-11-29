@@ -23,21 +23,68 @@ function createMockMlServer() {
       return;
     }
 
-    if (req.url === '/models/info' && req.method === 'GET') {
+    if (req.url === '/v1/models/info' && req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(
         JSON.stringify({
-          model_name: 'fare_prediction_stub',
-          active_version: 'v0.1.0-stub',
-          model_type: 'heuristic_baseline',
-          is_stub: true,
+          model_name: 'fare_prediction',
+          active_version: 'v1.0.0-synthetic25k',
+          model_type: 'linear_regression',
+          is_stub: false,
           supported_regions: ['Manhattan, NY'],
         }),
       );
       return;
     }
 
-    if (req.url === '/predict/fare' && req.method === 'POST') {
+    if (req.url === '/v1/explain/fare' && req.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          model_version: 'v1.0.0-synthetic25k',
+          explanation_method: 'linear_coefficients',
+          is_stub: false,
+          currency: 'USD',
+          predicted_fare: 19.42,
+          factors: [
+            {
+              feature: 'trip_distance_miles',
+              value: 2.5,
+              impact: 'positive',
+              contribution_usd: 8.2,
+              description: 'Distance contributes to fare.',
+            },
+          ],
+          limitations: ['Trained on synthetic data.'],
+        }),
+      );
+      return;
+    }
+
+    if (req.url === '/v1/anomalies/score' && req.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          baseline_ref: 'v1.0.0-synthetic25k',
+          model_version: 'v1.0.0-synthetic25k',
+          is_stub: false,
+          currency: 'USD',
+          results: [
+            {
+              trip_id: 't1',
+              anomaly_score: 0.08,
+              is_anomalous: false,
+              reason_codes: [],
+              expected_fare: 19.42,
+              ratio: 0.99,
+            },
+          ],
+        }),
+      );
+      return;
+    }
+
+    if (req.url === '/v1/predict/fare' && req.method === 'POST') {
       let body = '';
       req.on('data', (chunk) => {
         body += chunk;
@@ -68,14 +115,19 @@ function createMockMlServer() {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
           JSON.stringify({
-            model_version: 'v0.1.0-stub',
-            base_fare: 18.5,
+            model_version: 'v1.0.0-synthetic25k',
+            base_fare: 19.42,
             currency: 'USD',
-            confidence_score: 0.85,
-            is_stub: true,
+            confidence_score: 0.71,
+            is_stub: false,
+            model_type: 'linear_regression',
+            dataset_version: 'synthetic_25k.csv',
             calculated_features: {
               trip_distance_miles: parsed.trip_distance_miles ?? 1.5,
               is_peak_hour: true,
+              pickup_hour_local: 12,
+              pickup_day_of_week: 3,
+              passenger_count: 2,
             },
           }),
         );
@@ -278,10 +330,11 @@ describe('Fare MCP Integration Tests', () => {
         (estimateRes.content as Array<{ type: string; text: string }>)[0].text,
       );
       expect(estimateData).toMatchObject({
-        model_version: 'v0.1.0-stub',
-        base_fare: 18.5,
+        model_version: 'v1.0.0-synthetic25k',
+        base_fare: 19.42,
         currency: 'USD',
-        is_stub: true,
+        is_stub: false,
+        model_type: 'linear_regression',
       });
 
       const infoRes = await client.callTool({
@@ -293,9 +346,9 @@ describe('Fare MCP Integration Tests', () => {
         (infoRes.content as Array<{ type: string; text: string }>)[0].text,
       );
       expect(infoData).toMatchObject({
-        model_name: 'fare_prediction_stub',
-        active_version: 'v0.1.0-stub',
-        is_stub: true,
+        model_name: 'fare_prediction',
+        active_version: 'v1.0.0-synthetic25k',
+        is_stub: false,
       });
 
       const explainRes = await client.callTool({
@@ -313,8 +366,9 @@ describe('Fare MCP Integration Tests', () => {
         (explainRes.content as Array<{ type: string; text: string }>)[0].text,
       );
       expect(explainData).toMatchObject({
-        explanation_method: 'stub_heuristic_factors',
-        is_stub: true,
+        explanation_method: 'linear_coefficients',
+        is_stub: false,
+        model_version: 'v1.0.0-synthetic25k',
         currency: 'USD',
       });
 
@@ -337,9 +391,9 @@ describe('Fare MCP Integration Tests', () => {
         (anomalyRes.content as Array<{ type: string; text: string }>)[0].text,
       );
       expect(anomalyData).toMatchObject({
-        baseline_ref: 'stub_heuristic_v1',
-        is_stub: true,
-        results: [{ trip_id: 't1', is_anomalous: false }],
+        baseline_ref: 'v1.0.0-synthetic25k',
+        is_stub: false,
+        results: [{ trip_id: 't1', is_anomalous: false, expected_fare: 19.42 }],
       });
     } finally {
       await client.close();

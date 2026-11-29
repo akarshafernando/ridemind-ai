@@ -23,9 +23,14 @@ export const EstimateFareOutputSchema = z.object({
   currency: z.literal('USD'),
   confidence_score: z.number(),
   is_stub: z.boolean(),
+  model_type: z.string().optional(),
+  dataset_version: z.string().optional(),
   calculated_features: z.object({
     trip_distance_miles: z.number(),
     is_peak_hour: z.boolean(),
+    pickup_hour_local: z.number().int().optional(),
+    pickup_day_of_week: z.number().int().optional(),
+    passenger_count: z.number().int().optional(),
   }),
 });
 
@@ -50,15 +55,21 @@ export const ExplainFareEstimateInputSchema = z.object({
 });
 
 export const ExplainFareEstimateOutputSchema = z.object({
-  explanation_method: z.literal('stub_heuristic_factors'),
-  is_stub: z.literal(true),
+  model_version: z.string(),
+  explanation_method: z.enum([
+    'linear_coefficients',
+    'feature_ablation',
+    'stub_heuristic_factors',
+  ]),
+  is_stub: z.boolean(),
   currency: z.literal('USD'),
   predicted_fare: z.number(),
   factors: z.array(
     z.object({
       feature: z.string(),
       value: z.union([z.string(), z.number(), z.boolean()]),
-      impact: z.enum(['positive', 'neutral']),
+      impact: z.enum(['positive', 'negative', 'neutral']),
+      contribution_usd: z.number().optional(),
       description: z.string(),
     }),
   ),
@@ -88,8 +99,9 @@ export const AnomalyReasonCodeSchema = z.enum([
 ]);
 
 export const ScoreFareAnomalyOutputSchema = z.object({
-  baseline_ref: z.literal('stub_heuristic_v1'),
-  is_stub: z.literal(true),
+  baseline_ref: z.string(),
+  model_version: z.string().optional(),
+  is_stub: z.boolean(),
   currency: z.literal('USD'),
   results: z.array(
     z.object({
@@ -97,6 +109,8 @@ export const ScoreFareAnomalyOutputSchema = z.object({
       anomaly_score: z.number().min(0).max(1),
       is_anomalous: z.boolean(),
       reason_codes: z.array(AnomalyReasonCodeSchema),
+      expected_fare: z.number().optional(),
+      ratio: z.number().optional(),
     }),
   ),
 });

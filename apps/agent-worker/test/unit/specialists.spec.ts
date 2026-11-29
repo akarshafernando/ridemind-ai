@@ -59,23 +59,30 @@ const toolResponses: Record<string, Record<string, unknown>> = {
     quantiles: { p10: 6, p50: 16, p90: 26, p99: 60 },
   },
   estimate_fare: {
-    model_version: 'v0.1.0-stub',
-    base_fare: 18.5,
+    model_version: 'v1.0.0-synthetic25k',
+    base_fare: 19.42,
     currency: 'USD',
-    confidence_score: 0.85,
-    is_stub: true,
-    calculated_features: { trip_distance_miles: 1.2, is_peak_hour: false },
+    confidence_score: 0.71,
+    is_stub: false,
+    model_type: 'linear_regression',
+    calculated_features: {
+      trip_distance_miles: 1.2,
+      is_peak_hour: false,
+      pickup_hour_local: 10,
+      pickup_day_of_week: 0,
+      passenger_count: 1,
+    },
   },
   get_model_info: {
-    model_name: 'ridemind-fare-stub',
-    active_version: 'v0.1.0-stub',
-    model_type: 'stub',
-    is_stub: true,
+    model_name: 'fare_prediction',
+    active_version: 'v1.0.0-synthetic25k',
+    model_type: 'linear_regression',
+    is_stub: false,
     supported_regions: ['NYC'],
   },
   score_fare_anomaly: {
-    baseline_ref: 'stub_heuristic_v1',
-    is_stub: true,
+    baseline_ref: 'v1.0.0-synthetic25k',
+    is_stub: false,
     currency: 'USD',
     results: [
       {
@@ -272,8 +279,8 @@ describe('PricingAgent', () => {
   it('returns ANOMALOUS when the anomaly tool flags the trip', async () => {
     const { adapter } = makeHarness({
       score_fare_anomaly: {
-        baseline_ref: 'stub_heuristic_v1',
-        is_stub: true,
+        baseline_ref: 'v1.0.0-synthetic25k',
+        is_stub: false,
         currency: 'USD',
         results: [
           {

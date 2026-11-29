@@ -11,7 +11,6 @@ import {
   ScoreFareAnomalyInputSchema,
 } from '@ridemind/contracts';
 import { FareMcpConfig } from './config';
-import { explainFareEstimate, scoreFareAnomaly } from './heuristics';
 import { McpDomainError, MlGateway } from './ml-gateway';
 
 function sha256(value: string): Buffer {
@@ -144,7 +143,7 @@ function createFareMcpServer(gateway: MlGateway): McpServer {
   server.registerTool(
     'explain_fare_estimate',
     {
-      description: 'Explain a fare estimate using deterministic stub heuristics.',
+      description: 'Explain a fare estimate using the active model feature contributions.',
       inputSchema: ExplainFareEstimateInputSchema,
     },
     async (rawArgs) => {
@@ -165,16 +164,27 @@ function createFareMcpServer(gateway: MlGateway): McpServer {
         });
       }
 
-      const result = explainFareEstimate(parsed.data);
-      logToolCall(traceId, 'explain_fare_estimate', startMs, 'ok');
-      return toToolSuccess(result);
+      try {
+        const result = await gateway.explainFare(parsed.data);
+        logToolCall(traceId, 'explain_fare_estimate', startMs, 'ok');
+        return toToolSuccess(result);
+      } catch (err) {
+        logToolCall(traceId, 'explain_fare_estimate', startMs, 'error');
+        if (err instanceof McpDomainError) return toToolError(err.toolError);
+        return toToolError({
+          code: 'INTERNAL_ERROR',
+          retryable: false,
+          statusCode: 500,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
     },
   );
 
   server.registerTool(
     'score_fare_anomaly',
     {
-      description: 'Score a bounded batch of trips (1..20) for fare anomalies using stub heuristics.',
+      description: 'Score a bounded batch of trips (1..20) against the active fare model.',
       inputSchema: ScoreFareAnomalyInputSchema,
     },
     async (rawArgs) => {
@@ -195,9 +205,20 @@ function createFareMcpServer(gateway: MlGateway): McpServer {
         });
       }
 
-      const result = scoreFareAnomaly(parsed.data);
-      logToolCall(traceId, 'score_fare_anomaly', startMs, 'ok');
-      return toToolSuccess(result);
+      try {
+        const result = await gateway.scoreAnomalies(parsed.data);
+        logToolCall(traceId, 'score_fare_anomaly', startMs, 'ok');
+        return toToolSuccess(result);
+      } catch (err) {
+        logToolCall(traceId, 'score_fare_anomaly', startMs, 'error');
+        if (err instanceof McpDomainError) return toToolError(err.toolError);
+        return toToolError({
+          code: 'INTERNAL_ERROR',
+          retryable: false,
+          statusCode: 500,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
     },
   );
 

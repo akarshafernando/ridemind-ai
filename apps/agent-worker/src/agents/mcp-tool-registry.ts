@@ -142,15 +142,14 @@ export const MCP_TOOLS = {
   explain_fare_estimate: {
     name: 'explain_fare_estimate',
     server: 'fare',
-    description: 'Explain a fare estimate using deterministic stub heuristics.',
+    description: 'Explain a fare estimate using the active model feature contributions.',
     inputSchema: ExplainFareEstimateInputSchema,
     outputSchema: ExplainFareEstimateOutputSchema,
   },
   score_fare_anomaly: {
     name: 'score_fare_anomaly',
     server: 'fare',
-    description:
-      'Score a bounded batch of trips (1..20) for fare anomalies using stub heuristics.',
+    description: 'Score a bounded batch of trips (1..20) against the active fare model.',
     inputSchema: ScoreFareAnomalyInputSchema,
     outputSchema: ScoreFareAnomalyOutputSchema,
   },

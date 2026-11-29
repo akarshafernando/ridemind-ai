@@ -103,12 +103,19 @@ describe('McpClientService Integration Tests', () => {
           type: 'text',
           text: JSON.stringify({
             dataset: 'synthetic_25k.csv',
-            model_version: 'v0.1.0-stub',
-            base_fare: 18.5,
+            model_version: 'v1.0.0-synthetic25k',
+            base_fare: 19.42,
             currency: 'USD',
-            confidence_score: 0.85,
-            is_stub: true,
-            calculated_features: { trip_distance_miles: 1.5, is_peak_hour: false },
+            confidence_score: 0.71,
+            is_stub: false,
+            model_type: 'linear_regression',
+            calculated_features: {
+              trip_distance_miles: 1.5,
+              is_peak_hour: false,
+              pickup_hour_local: 10,
+              pickup_day_of_week: 0,
+              passenger_count: 1,
+            },
           }),
         },
       ],
@@ -125,8 +132,8 @@ describe('McpClientService Integration Tests', () => {
       trip_distance_miles: 1.5,
     });
 
-    expect(res.base_fare).toBe(18.5);
-    expect(res.model_version).toBe('v0.1.0-stub');
+    expect(res.base_fare).toBe(19.42);
+    expect(res.model_version).toBe('v1.0.0-synthetic25k');
   });
 
   // ── 3. Auth: 401 → UnrecoverableError ────────────────────────────────────

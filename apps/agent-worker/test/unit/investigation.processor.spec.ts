@@ -66,9 +66,9 @@ describe('InvestigationProcessor', () => {
                 timestamp: '2026-11-24T10:00:00Z',
                 querySummary: {},
                 extractedMetrics: {
-                  base_fare: 18.5,
-                  confidence_score: 0.85,
-                  model_version: 'v0.1.0-stub',
+                  base_fare: 19.42,
+                  confidence_score: 0.71,
+                  model_version: 'v1.0.0-synthetic25k',
                   is_stub: false,
                 },
               }
@@ -135,8 +135,8 @@ describe('InvestigationProcessor', () => {
     expect(trace.hypothesis.is_stub).toBe(false);
     expect(trace.spatialContext.historicalTripsWithin500m).toBe(142);
     expect(trace.spatialContext.historicalAverageFareWithin500m).toBe(17.8);
-    expect(trace.modelInference.modelVersion).toBe('v0.1.0-stub');
-    expect(trace.modelInference.baseFare).toBe(18.5);
+    expect(trace.modelInference.modelVersion).toBe('v1.0.0-synthetic25k');
+    expect(trace.modelInference.baseFare).toBe(19.42);
     expect(trace.orchestration?.specialistFindings).toHaveLength(3);
 
     // Phase 3: durable events for the attempt, state transitions and steps.

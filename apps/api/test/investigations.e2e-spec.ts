@@ -19,7 +19,7 @@ import { createApp as createFareApp } from '../../mcp-servers/fare/src/server';
 import { createApp as createAnalyticsApp } from '../../mcp-servers/analytics/src/server';
 import { createApp as createMobilityApp } from '../../mcp-servers/mobility/src/server';
 
-// Load repo .env first, then enforce deterministic test-suite timing & ML stub URL
+// Load repo .env first, then enforce deterministic test-suite timing & real ML service URL
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 // Phase 2: the deterministic offline ADK model keeps the suite key-free and reproducible.
 process.env.LLM_PROVIDER = 'mock';
@@ -63,10 +63,10 @@ async function waitForMlHealth(port: number, timeoutMs = 5000): Promise<void> {
     }
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error(`ML stub on port ${port} did not become healthy within ${timeoutMs}ms`);
+  throw new Error(`ML service on port ${port} did not become healthy within ${timeoutMs}ms`);
 }
 
-async function startMlStub(envOverrides: Record<string, string>): Promise<ChildProcess> {
+async function startMlService(envOverrides: Record<string, string>): Promise<ChildProcess> {
   const child = spawn(
     'python3',
     ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(ML_TEST_PORT)],
@@ -84,7 +84,7 @@ async function startMlStub(envOverrides: Record<string, string>): Promise<ChildP
   return child;
 }
 
-async function stopMlStub(child: ChildProcess | null): Promise<void> {
+async function stopMlService(child: ChildProcess | null): Promise<void> {
   if (!child || child.killed) return;
   await new Promise<void>((resolve) => {
     const timer = setTimeout(() => {
@@ -122,7 +122,7 @@ async function pollInvestigationStatus(
   );
 }
 
-describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML Stub)', () => {
+describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + trained ML)', () => {
   let app: INestApplication;
   let prisma: PrismaClient;
   let mcpClient: McpClientService;
@@ -166,8 +166,8 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
       await guardPool.end();
     }
 
-    // 1. Start ML stub
-    mlProcess = await startMlStub({
+    // 1. Start the real trained ML service on the isolated test port
+    mlProcess = await startMlService({
       ENABLE_TEST_TOGGLES: 'false',
       SIMULATE_FAILURE: '',
     });
@@ -259,7 +259,7 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
   });
 
   afterAll(async () => {
-    await stopMlStub(mlProcess);
+    await stopMlService(mlProcess);
     if (worker) await worker.close();
     if (failureListener) await failureListener.close();
     if (mcpClient) await mcpClient.close();
@@ -331,10 +331,11 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
             is_stub: false,
           }),
           modelInference: expect.objectContaining({
-            modelVersion: 'v0.1.0-stub',
-            baseFare: 18.5,
-            confidenceScore: 0.85,
-            is_stub: true,
+            // Phase 4: the committed synthetic-data regression model, not a stub.
+            modelVersion: 'v1.0.0-synthetic25k',
+            baseFare: expect.any(Number),
+            confidenceScore: expect.any(Number),
+            is_stub: false,
           }),
           timestamps: expect.objectContaining({
             enqueuedAt: expect.any(String),
@@ -503,13 +504,13 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
 
   describe('Failure Injection Paths', () => {
     it('handles SIMULATE_FAILURE="timeout": retries 3 times, marks DB FAILED, and rejects replay with 422', async () => {
-      await stopMlStub(mlProcess);
-      mlProcess = await startMlStub({
+      await stopMlService(mlProcess);
+      mlProcess = await startMlService({
         ENABLE_TEST_TOGGLES: 'true',
         SIMULATE_FAILURE: 'timeout',
       });
 
-      // Reset MCP client so fare reconnects to the restarted ML stub
+      // Reset MCP client so fare reconnects to the restarted ML service
       await mcpClient.close();
 
       const timeoutKey = `e2e-timeout-${Date.now()}`;
@@ -549,13 +550,13 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
     });
 
     it('handles SIMULATE_FAILURE="500": retries 3 times and marks DB FAILED', async () => {
-      await stopMlStub(mlProcess);
-      mlProcess = await startMlStub({
+      await stopMlService(mlProcess);
+      mlProcess = await startMlService({
         ENABLE_TEST_TOGGLES: 'true',
         SIMULATE_FAILURE: '500',
       });
 
-      // Reset MCP client so fare reconnects to the restarted ML stub
+      // Reset MCP client so fare reconnects to the restarted ML service
       await mcpClient.close();
 
       const err500Key = `e2e-500-${Date.now()}`;
