@@ -16,10 +16,13 @@ import { McpClientService } from '../../agent-worker/src/services/mcp-client.ser
 import { InvestigationProcessor } from '../../agent-worker/src/processors/investigation.processor';
 import { QueueEventsListener } from '../../agent-worker/src/listeners/queue-events.listener';
 import { createApp as createFareApp } from '../../mcp-servers/fare/src/server';
+import { createApp as createAnalyticsApp } from '../../mcp-servers/analytics/src/server';
 import { createApp as createMobilityApp } from '../../mcp-servers/mobility/src/server';
 
 // Load repo .env first, then enforce deterministic test-suite timing & ML stub URL
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
+// Phase 2: the deterministic offline ADK model keeps the suite key-free and reproducible.
+process.env.LLM_PROVIDER = 'mock';
 process.env.BULLMQ_BACKOFF_DELAY_MS = '100';
 process.env.ML_TIMEOUT_MS = '500';
 process.env.MCP_TIMEOUT_MS = '1000';
@@ -29,7 +32,10 @@ process.env.ML_SERVICE_URL = `http://127.0.0.1:${ML_TEST_PORT}`;
 const API_KEY = 'rm_dev_test_key_12345';
 const ML_SERVICE_DIR = path.resolve(__dirname, '../../../services/ml-service');
 
-jest.setTimeout(10000);
+// Failure-injection tests wait on up to 3 BullMQ attempts (~1s each: ML
+// timeout 500ms + MCP timeout 1000ms) plus 100ms backoff. `testTimeout` in
+// jest-e2e.json is 30s to leave headroom; the explicit poll ceilings below are
+// the real assertion bounds.
 
 function parseRedisConnection(url: string): {
   host: string;
@@ -124,18 +130,22 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
   let worker: Worker<InvestigationJobPayload>;
   let mlProcess: ChildProcess | null = null;
   let fareMcpServer: http.Server;
+  let analyticsMcpServer: http.Server;
   let mobilityMcpServer: http.Server;
+  let analyticsPool: Pool;
   let mobilityPool: Pool;
 
   const createdInvestigationIds: string[] = [];
   const attemptCounts = new Map<string, number>();
 
   const validPayload = {
-    pickup_longitude: -73.9851,
-    pickup_latitude: 40.7484,
-    dropoff_longitude: -73.9855,
-    dropoff_latitude: 40.7489,
-    pickup_datetime: '2026-11-24T10:00:00.000Z',
+    pickup_longitude: -73.987694,
+    pickup_latitude: 40.745518,
+    dropoff_longitude: -73.96747,
+    dropoff_latitude: 40.755774,
+    // Inside the seeded synthetic dataset (2015-01-15..2015-01-30) so the
+    // analytics specialist has a real cohort instead of an empty window.
+    pickup_datetime: '2015-01-20T15:00:00.000Z',
     passenger_count: 1,
   };
 
@@ -143,6 +153,15 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
     const guardPool = createPgPool();
     try {
       await assertSafeTestDatabase(guardPool);
+      const { rows } = await guardPool.query<{ count: string }>(
+        'SELECT COUNT(*)::text AS count FROM trips',
+      );
+      const tripCount = Number(rows[0]?.count ?? 0);
+      if (!Number.isFinite(tripCount) || tripCount === 0) {
+        throw new Error(
+          'E2E requires seeded trips; the trips table is empty. Run `pnpm db:seed` first.',
+        );
+      }
     } finally {
       await guardPool.end();
     }
@@ -182,9 +201,27 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
     await new Promise<void>((resolve) => mobilityMcpServer.once('listening', resolve));
     const mobilityPort = (mobilityMcpServer.address() as AddressInfo).port;
 
+    // 3b. Start analytics MCP server in-process (connects to PostgreSQL)
+    analyticsPool = createPgPool();
+    const analyticsApp = createAnalyticsApp(
+      {
+        port: 0,
+        databaseUrl: process.env.DATABASE_URL!,
+        statementTimeoutMs: 3000,
+        poolMax: 5,
+        mcpAuthToken: '',
+        nodeEnv: 'development',
+      },
+      analyticsPool,
+    );
+    analyticsMcpServer = analyticsApp.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => analyticsMcpServer.once('listening', resolve));
+    const analyticsPort = (analyticsMcpServer.address() as AddressInfo).port;
+
     // 4. Create McpClientService pointing at in-process MCP servers
     mcpClient = new McpClientService({
       fareMcpUrl: `http://127.0.0.1:${farePort}/mcp`,
+      analyticsMcpUrl: `http://127.0.0.1:${analyticsPort}/mcp`,
       mobilityMcpUrl: `http://127.0.0.1:${mobilityPort}/mcp`,
       mcpAuthToken: '',
       timeoutMs: 1000,
@@ -227,7 +264,9 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
     if (failureListener) await failureListener.close();
     if (mcpClient) await mcpClient.close();
     if (fareMcpServer) await new Promise<void>((resolve) => fareMcpServer.close(() => resolve()));
+    if (analyticsMcpServer) await new Promise<void>((resolve) => analyticsMcpServer.close(() => resolve()));
     if (mobilityMcpServer) await new Promise<void>((resolve) => mobilityMcpServer.close(() => resolve()));
+    if (analyticsPool) await analyticsPool.end();
     if (mobilityPool) await mobilityPool.end();
     if (app) await app.close();
 
@@ -245,7 +284,7 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
     const happyKey = `e2e-happy-${Date.now()}`;
     let happyInvestigationId: string;
 
-    it('submits an investigation, processes via MCP tools + ML stub, and reaches COMPLETED', async () => {
+    it('submits an investigation, runs the ADK orchestrator + three specialists via MCP, and reaches COMPLETED', async () => {
       const postRes = await request(app.getHttpServer())
         .post('/api/v1/investigations')
         .set('x-api-key', API_KEY)
@@ -280,30 +319,97 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
         expect.objectContaining({
           traceId: happyInvestigationId,
           status: 'COMPLETED',
-          is_stub: true,
-          hypothesis: {
+          is_stub: false,
+          hypothesis: expect.objectContaining({
             claim: expect.any(String),
-            is_stub: true,
-          },
-          spatialContext: {
+            reasoning: expect.any(String),
+            is_stub: false,
+          }),
+          spatialContext: expect.objectContaining({
             historicalTripsWithin500m: expect.any(Number),
-            historicalAverageFareWithin500m: expect.anything(),
             searchRadiusMeters: 500,
             is_stub: false,
-          },
-          modelInference: {
+          }),
+          modelInference: expect.objectContaining({
             modelVersion: 'v0.1.0-stub',
             baseFare: 18.5,
             confidenceScore: 0.85,
             is_stub: true,
-          },
-          timestamps: {
+          }),
+          timestamps: expect.objectContaining({
             enqueuedAt: expect.any(String),
             completedAt: expect.any(String),
             durationMs: expect.any(Number),
-          },
+          }),
         }),
       );
+
+      // The seeded trip's own pickup point must be visible to PostGIS.
+      expect(trace.spatialContext.historicalTripsWithin500m).toBeGreaterThan(0);
+      expect(typeof trace.spatialContext.historicalAverageFareWithin500m).toBe('number');
+
+      // Phase 2 orchestration metadata: three specialists, each with canonical
+      // evidence produced by the MCP tools it actually executed.
+      expect(trace.orchestration).toEqual(
+        expect.objectContaining({
+          agentModel: 'mock-deterministic-v1',
+          totalSteps: 5,
+          totalTokensUsed: expect.any(Number),
+          specialistFindings: expect.any(Array),
+        }),
+      );
+      expect(trace.orchestration.totalTokensUsed).toBeGreaterThan(0);
+      expect(trace.orchestration.specialistFindings).toHaveLength(3);
+
+      const findings = trace.orchestration.specialistFindings as Array<{
+        specialist: string;
+        verdict: string;
+        confidence: number;
+        summary: string;
+        evidence: Array<{
+          sourceTool: string;
+          sourceServer: string;
+          timestamp: string;
+          querySummary: Record<string, unknown>;
+          extractedMetrics: Record<string, unknown>;
+        }>;
+      }>;
+      const bySpecialist = new Map(findings.map((finding) => [finding.specialist, finding]));
+      expect([...bySpecialist.keys()].sort()).toEqual([
+        'market_analytics',
+        'mobility',
+        'pricing',
+      ]);
+
+      const toolsFor = (role: string) =>
+        (bySpecialist.get(role)?.evidence ?? []).map((item) => item.sourceTool);
+      expect(toolsFor('mobility')).toEqual(
+        expect.arrayContaining(['calculate_trip_distance', 'get_trips_near_point']),
+      );
+      expect(toolsFor('market_analytics')).toEqual(
+        expect.arrayContaining(['get_trip_summary', 'get_fare_distribution']),
+      );
+      expect(toolsFor('pricing')).toEqual(
+        expect.arrayContaining(['estimate_fare', 'get_model_info', 'score_fare_anomaly']),
+      );
+
+      for (const finding of findings) {
+        expect(['NORMAL', 'ANOMALOUS', 'INCONCLUSIVE']).toContain(finding.verdict);
+        expect(finding.confidence).toBeGreaterThanOrEqual(0);
+        expect(finding.confidence).toBeLessThanOrEqual(1);
+        expect(finding.summary.length).toBeGreaterThan(0);
+        expect(finding.evidence.length).toBeGreaterThan(0);
+        for (const item of finding.evidence) {
+          expect(['fare', 'analytics', 'mobility']).toContain(item.sourceServer);
+          expect(item.querySummary).toEqual(expect.any(Object));
+          expect(item.extractedMetrics).toEqual(expect.any(Object));
+          expect(Number.isNaN(Date.parse(item.timestamp))).toBe(false);
+        }
+      }
+
+      // At least one specialist reached a real conclusion, proving seeded data
+      // reached the tools rather than an empty cohort.
+      expect(findings.some((finding) => finding.verdict !== 'INCONCLUSIVE')).toBe(true);
     });
 
     it('replays identical Idempotency-Key and body -> returns 200 OK with existing COMPLETED record', async () => {
@@ -397,10 +503,12 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
       const investigationId = postRes.body.investigationId;
       createdInvestigationIds.push(investigationId);
 
-      const getRes = await pollInvestigationStatus(app, investigationId, [
-        'FAILED',
-        'COMPLETED',
-      ]);
+      const getRes = await pollInvestigationStatus(
+        app,
+        investigationId,
+        ['FAILED', 'COMPLETED'],
+        20000,
+      );
 
       expect(getRes.body.status).toBe('FAILED');
       expect(getRes.body.error).toBeTruthy();
@@ -441,10 +549,12 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
       const investigationId = postRes.body.investigationId;
       createdInvestigationIds.push(investigationId);
 
-      const getRes = await pollInvestigationStatus(app, investigationId, [
-        'FAILED',
-        'COMPLETED',
-      ]);
+      const getRes = await pollInvestigationStatus(
+        app,
+        investigationId,
+        ['FAILED', 'COMPLETED'],
+        20000,
+      );
 
       expect(getRes.body.status).toBe('FAILED');
       expect(getRes.body.error).toBeTruthy();

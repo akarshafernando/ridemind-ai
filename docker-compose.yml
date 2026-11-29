@@ -147,12 +147,20 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-ridemind}:${POSTGRES_PASSWORD:-ridemind_local_password}@postgres:5432/${POSTGRES_DB:-ridemind}?schema=public
       REDIS_URL: redis://redis:6379
       FARE_MCP_URL: http://mcp-fare:3001/mcp
+      ANALYTICS_MCP_URL: http://mcp-analytics:3002/mcp
       MOBILITY_MCP_URL: http://mcp-mobility:3003/mcp
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       MCP_TIMEOUT_MS: ${MCP_TIMEOUT_MS:-5000}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      AGENT_MODEL: ${AGENT_MODEL:-gemini-2.5-flash}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-8}
+      AGENT_MAX_TOKENS: ${AGENT_MAX_TOKENS:-16000}
+      AGENT_TIMEOUT_MS: ${AGENT_TIMEOUT_MS:-15000}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       mcp-fare: { condition: service_healthy }
+      mcp-analytics: { condition: service_healthy }
       mcp-mobility: { condition: service_healthy }
       migrate-seed: { condition: service_completed_successfully }

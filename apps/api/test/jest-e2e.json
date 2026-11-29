@@ -11,5 +11,8 @@
       }
     ]
   },
-  "testTimeout": 10000
+  "moduleNameMapper": {
+    "^lodash-es$": "lodash"
+  },
+  "testTimeout": 30000
 }
