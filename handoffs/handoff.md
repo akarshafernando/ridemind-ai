@@ -19,11 +19,12 @@
 | Phase 2 Step 6 — compose/env + E2E rewrite | `b84c3ab` | Done | `pnpm -r test` 176 pass; API E2E 9/9 |
 | Phase 3 Step 1 — memory/event/model schema + repository | `1a48593` | Done | database package 11/11 tests, `tsc -b` clean, both migrations applied |
 | Phase 3 Step 2 — memory MCP server | `0238bc7` | Done | memory MCP 5/5, contracts build, compose config OK |
-| Phase 3 Step 3 — working memory + orchestrator/memory wiring + event persistence | pending commit | Done | worker 70/70; `pnpm -r test` exit 0; API E2E 9/9 (after stopping the duplicate Docker demo worker); `pnpm -r build` clean |
-| Phase 4 Step 1 — train real fare model on `synthetic_25k.csv` | pending | — | — |
-| Phase 4 Step 2 — FastAPI versioned serving + explain/anomaly routes | pending | — | — |
-| Phase 4 Step 3 — fare MCP/contracts + E2E assertions | pending | — | — |
-| Docs close-out (README, SITEMAP, phase-2 design, tracked exception) | pending | — | — |
+| Phase 3 Step 3 — working memory + orchestrator/memory wiring + event persistence | `faf846b` | Done | worker 70/70; `pnpm -r test` exit 0; API E2E 9/9 (after stopping the duplicate Docker demo worker); `pnpm -r build` clean |
+| Phase 4 Step 1 — train real fare model on `synthetic_25k.csv` | `ac73646` | Done | Python training 5/5; artifact + `active.json` committed; MAE 3.877 vs baseline 4.451, R² 0.294 |
+| Phase 4 Step 2 — FastAPI versioned serving + explain/anomaly routes | `abbba0d` | Done | Python suite 16/16; contracts regenerated from live OpenAPI; `tsc -b` clean |
+| Phase 4 Step 3 — fare MCP/contracts + E2E assertions | `3d3647f` | Done | fare MCP 9/9; `pnpm -r test` 193 pass; API E2E 9/9 against the trained artifact; `pnpm -r build` clean |
+| Docker/ML build fix — robust dataset path + pip retries | `cc9a804` | Done | Python suite 17/17; ML image built + smoke-tested via compose (`/ready`, `/v1/models/active`); Node image rebuild stalled on npm registry (§4.1) |
+| Docs close-out (README, SITEMAP, phase-3/4 designs, tracked exception) | `e64ed2f` | Done | Phase 3/4 design docs added; Phase 1 `MCPToolset` exception closed; README/SITEMAP current |
 
 ### Phase 3 Step 1 details
 
@@ -61,6 +62,50 @@
   `MEMORY_MCP_PORT` and `WORKING_MEMORY_TTL_SECONDS`; compose wires the worker to
   `http://mcp-memory:3004/mcp` with a health-gated dependency.
 
+### Phase 4 Step 1 details
+
+- `services/ml-service/ml/features.py`: one `feature_values()` used by training and
+  inference — `trip_distance_miles`, `passenger_count`, NYC-local hour, weekday,
+  weekday-peak flag. Naive CSV times are NYC wall-clock; HTTP callers send UTC.
+- `services/ml-service/ml/train.py`: time-ordered 80/20 split at `2015-01-27 09:05:00`,
+  baseline mean / `LinearRegression` / random-forest challenger, winner by MAE+RMSE.
+  On all 25,000 synthetic rows: baseline MAE 4.4509, **linear MAE 3.8769 / RMSE 4.4731 /
+  R² 0.2941**, challenger MAE 3.9017. Dataset SHA-256
+  `078d560d71b8a6579120555c9baf2212179be7673fde340d62c15567a3de59e5`.
+- Committed `artifacts/active.json` + `artifacts/fare_model_v1.0.0-synthetic25k.joblib`.
+  `active.json` records synthetic provenance, the metered-distance vs haversine
+  train/serve skew, all three candidates' metrics and a heuristic `confidence_score`
+  (`0.7855`, explicitly not a calibrated probability).
+- Host Python has scikit-learn 1.9.1 / pandas 3.1.1; `pyproject.toml` pins compatible
+  major ranges. No real TLC download was performed.
+
+### Phase 4 Step 2 details
+
+- `app/model.py` loads the committed artifact from `ML_MODEL_DIR` (default
+  `services/ml-service/artifacts`), validates the feature order, and implements
+  prediction, coefficient/ablation explanations and model-relative anomaly scoring.
+- Versioned routes: `/ready`, `/v1/predict/fare`, `/v1/explain/fare`,
+  `/v1/anomalies/score`, `/v1/models/active`, `/v1/models/info`; legacy
+  `/predict/fare` + `/models/info` kept out of OpenAPI. `/health` retained.
+- Missing/corrupt artifact or non-finite prediction → `503` (never a silent stub
+  fallback). Failure toggles remain gated by `ENABLE_TEST_TOGGLES=true`.
+- `pnpm generate:contracts` regenerated `packages/contracts/src/ml-contracts.ts` from
+  the live FastAPI OpenAPI schema. The Dockerfile now builds from the repo root so the
+  committed CSV is in context and trains the artifact at image build time.
+
+### Phase 4 Step 3 details
+
+- Fare MCP gateway now calls only `/v1/*` routes and Zod-validates every ML response;
+  `explain_fare_estimate` and `score_fare_anomaly` are ML-backed. The old
+  `src/heuristics.ts` and its test were deleted. Worker tool descriptions and pricing
+  specialist instructions no longer describe the model as a stub.
+- `packages/contracts/src/mcp/fare.ts` accepts real payloads (`model_version`,
+  `is_stub:false`, optional `contribution_usd`/`expected_fare`/`ratio`) while retaining
+  optional fields so recorded stub-era traces stay parseable.
+- The API E2E actually spawns `uvicorn app.main:app` on port 18001 with the committed
+  artifact. Its happy path asserts model version `v1.0.0-synthetic25k` and
+  `is_stub:false`, so the E2E now proves the trained model path, not a test double.
+
 ---
 
 ## 1. Where the project stands
@@ -73,9 +118,9 @@ blueprint's §20 order — see §8 "Open decisions".
 |---|---|---|
 | Phase 0 | Repository & Local Foundation | **Complete** |
 | Phase 1 | Data & MCP Domain Tools (fare, analytics, mobility) | **Complete** |
-| Phase 2 | ADK Orchestrator & Specialist Agents | **Steps 1–5 complete; Step 6 code complete this session; docs close-out pending** |
-| Phase 3 | Memory & Guardrails | Planned |
-| Phase 4 | Fare ML Vertical Slice (real model replaces stub) | Planned |
+| Phase 2 | ADK Orchestrator & Specialist Agents | **Complete** (Steps 1–6 + docs close-out) |
+| Phase 3 | Memory & Guardrails | **Complete** (Steps 1–3) |
+| Phase 4 | Fare ML Vertical Slice (real model replaces stub) | **Complete** (Steps 1–3 on synthetic data) |
 | Phase 5 | Hardening & Portfolio Demo | Planned |
 
 ### Blueprint §21 Definition of Done (first backend milestone)
@@ -86,7 +131,7 @@ blueprint's §20 order — see §8 "Open decisions".
 | PostgreSQL/PostGIS/pgvector + migrations | ✅ |
 | Redis + BullMQ enqueue/process | ✅ |
 | NestJS creates/retrieves investigations | ✅ |
-| FastAPI serves a **versioned fare model** | ❌ stub only (`v0.1.0-stub`) — repo Phase 4 |
+| FastAPI serves a **versioned fare model** | ✅ `v1.0.0-synthetic25k` linear regression; real artifact, `is_stub:false` |
 | ADK worker runs an orchestrator with ≥2 specialists | ✅ 3 specialists (mobility, market/analytics, pricing) |
 | ≥2 MCP servers connected with validated results | ✅ 3 servers |
 | Findings + evidence references persisted | ✅ inside `result_summary` JSONB (no separate `findings` table) |
@@ -186,8 +231,31 @@ apps/agent-worker/test/setup-env.ts           # NEW — deterministic test env
 pnpm-lock.yaml                                # from adding lodash to apps/api
 ```
 
-No production code changed — the orchestrator, specialists and MCP servers were already
-correct. The failures were configuration and test-harness drift.
+The **Phase 2 Step 6** changes above contain no production code changes — the
+orchestrator, specialists and MCP servers were already correct; the failures were
+configuration and test-harness drift. Phase 3 and 4 added/changed:
+
+```
+packages/database/prisma/migrations/{1_memory,2_db_defaults}/migration.sql
+packages/database/src/memory.ts, test/memory-*.spec.ts
+apps/mcp-servers/memory/**                         # new scope-bound memory MCP server
+apps/agent-worker/src/memory/working-memory.ts
+apps/agent-worker/src/services/memory-client.service.ts
+apps/agent-worker/src/agents/orchestrator/**        # memory recall + durable events
+apps/agent-worker/src/processors/investigation.processor.ts
+services/ml-service/ml/{__init__,features,train}.py # NEW training pipeline
+services/ml-service/artifacts/{active.json,fare_model_v1.0.0-synthetic25k.joblib}
+services/ml-service/app/model.py                    # NEW artifact loader + inference logic
+services/ml-service/app/main.py, app/schemas/predict.py
+services/ml-service/Dockerfile, pyproject.toml, tests/test_*.py
+apps/mcp-servers/fare/src/{ml-gateway,server}.ts   # ML-backed explain/anomaly
+apps/mcp-servers/fare/test/**                      # heuristics spec removed, gateway spec added
+packages/contracts/src/mcp/fare.ts, src/ml-contracts.ts, openapi.json
+docs/designs/phase-3-memory-guardrails.md          # NEW
+docs/designs/phase-4-fare-ml.md                    # NEW
+docs/designs/{SITEMAP,phase-1-mcp-tools,phase-2-adk-agents}.md
+README.md, .env.example, docker-compose.yml
+```
 
 ---
 
@@ -200,26 +268,40 @@ Redis on `6379`, and a seeded `trips` table.
 # Prisma CLI does not find the repo-root .env through pnpm --filter; export it first.
 set -a; . ./.env; set +a
 
-pnpm -r test                     # 195 tests, 8 packages, exit 0
+pnpm -r test                     # 193 tests, 8 packages, exit 0
 pnpm --filter api test:e2e       # 9 tests, exit 0
+cd services/ml-service && python3 -m pytest   # 17 tests, exit 0
+docker compose --profile demo build ml-service  # builds + trains artifact in image
 ```
+
+Final re-run after the last code edit (`cc9a804`, gateway label + Docker path fix):
+`pnpm -r build` exit 0; `pnpm -r test` exit 0 (193); Python pytest exit 0 (17);
+API E2E exit 0 (9/9); `docker compose --profile demo config` exit 0. The destructive
+DB seed test was followed by `node packages/database/dist/seed.js --force` to restore
+the 25,000-row demo dataset.
 
 Results from this session:
 
 | Command | Result |
 |---|---|
-| `pnpm -r test` (with `.env` exported) | **195 passed** — database 11, contracts 25, fare 11, analytics 37, memory 5, api 12, mobility 24, agent-worker 70 |
-| `pnpm --filter api test:e2e` | **9/9 passed** — happy path, timeout retry, 500 retry |
+| `pnpm -r test` (with `.env` exported) | **193 passed** — database 11, contracts 25, fare 9, analytics 37, memory 5, api 12, mobility 24, agent-worker 70 |
+| `pnpm --filter api test:e2e` | **9/9 passed** — happy path (trained model), timeout retry, 500 retry |
 | `pnpm -r build`                 | clean (all 8 packages) |
-| `docker compose --profile demo up -d --build` + live investigation | _fill in / see §4.1_ |
+| `python3 -m pytest` (ml-service) | **17 passed** (6 training, 11 API) |
+| `pnpm generate:contracts` | OpenAPI → `ml-contracts.ts`, `tsc -b` clean |
+| `docker compose --profile demo config` | OK |
+| `docker compose --profile demo build ml-service` | **Built**; image verified with `/ready`, `/v1/models/active`, `/v1/predict/fare` (fare `18.78` for 2.5 mi, `is_stub:false`) |
+| `docker compose --profile demo up -d --build` + live investigation | see §4.1 |
 
-The happy-path trace observed in the run:
+The E2E happy-path assertions now verify:
 
 ```
-status: COMPLETED, is_stub: false, totalSteps: 6 (planning + memory recall + 3 specialists + synthesis), totalTokensUsed: >0
+status: COMPLETED, is_stub: false, totalSteps: 6 (planning + memory recall + 3 specialists + synthesis)
+orchestration.agentModel: mock-deterministic-v1, totalTokensUsed: >0
 spatialContext: { historicalTripsWithin500m: 5, historicalAverageFareWithin500m: 12.5 }
-modelInference: { modelVersion: 'v0.1.0-stub', baseFare: 18.5, confidenceScore: 0.85, is_stub: true }
-specialists: mobility NORMAL, market_analytics NORMAL, pricing NORMAL
+modelInference: { modelVersion: 'v1.0.0-synthetic25k', baseFare: <model value>, is_stub: false }
+3 specialist findings with evidence; at least one verdict non-INCONCLUSIVE
+persisted investigation_events: ATTEMPT_STARTED, STATE_TRANSITION, STEP_COMPLETED
 ```
 
 ### 4.1 Demo-profile check
@@ -237,53 +319,67 @@ curl -s -X POST http://localhost:3000/api/v1/investigations \
 # then poll GET /api/v1/investigations/<id> until COMPLETED
 ```
 
-Status this session: _record result here — see the commit message / conversation._
+**Status this session (2026-11-29): partial.**
+
+- ✅ `docker compose --profile demo config` passes; `docker compose --profile demo build ml-service`
+  succeeds, and the rebuilt image was smoke-tested both standalone (`-p 18080:8000`) and
+  through compose (`http://localhost:8000/ready`):
+  `{"status":"ready","model_version":"v1.0.0-synthetic25k","ready":true}` and
+  `/v1/models/active` → `linear_regression`, `is_stub:false`. A 2.5-mile prediction
+  returned `18.78` USD.
+- ⚠️ A **fresh full-profile rebuild including the Node images** was attempted twice and
+  timed out (15 min each): `registry.npmjs.org` was returning per-package responses in
+  10–16 s during `pnpm install`, so `mcp-memory` and `agent-worker` images did not finish.
+  No new live investigation was captured in this session. The earlier Phase 2 demo run
+  (documented above) remains the last container-level end-to-end evidence; Phase 3/4 code
+  is covered by the host E2E suite, which starts the four MCP servers and the real trained
+  ML service in-process.
+- To finish the container check when the registry is responsive:
+  `docker compose --profile demo up -d --build`, then run the curl/poll block above.
+
+Fix for the slow rebuild: run `docker compose --profile demo build` once on a network with
+a responsive npm registry (the Dockerfiles and compose config are already correct). Do
+**not** change dependency versions to work around this transient network condition.
 
 ---
 
 ## 5. Remaining work, in order
 
-### 5.1 Close out Phase 2 documentation (small, do first)
+### 5.1 Documentation close-out — DONE this session
 
-1. **`README.md`** — header still says "Phase 1"; roadmap still says Phase 2 "Planned".
-   Update architecture diagram/description to the orchestrator + 3 specialists, add the new
-   env vars, and mention `LLM_PROVIDER=mock` for the demo.
-2. **`docs/designs/SITEMAP.md`** — add status to each entry (Phase 2: implemented).
-3. **`docs/designs/phase-2-adk-agents.md`** — move Status from "Draft (Ready for EGM Review)"
-   to approved/implemented; add `AGENT_MAX_TOKENS` and `AGENT_MODEL` to §7.6 (they are read
-   by code); note that `stateTransitions`/`steps` are not persisted (see 5.2.3).
-4. **Close the Phase 1 tracked exception** (`docs/designs/phase-1-mcp-tools.md` §7.3 / §10):
-   it requires an entry-gate test of ADK's `MCPToolset` over Streamable HTTP. The
-   implementation deliberately uses `AdkMcpToolAdapter` + `McpClientService` instead and
-   never calls `MCPToolset`. Record that as the resolution (or add the gate test) — do not
-   leave a "must verify" note that nobody will verify.
-5. **Fix naming claims** — the orchestrator is a deterministic TypeScript state machine;
-   only the specialists are ADK `LlmAgent`s. Design §3.2 and README say "ADK Orchestrator
-   Agent". Rename to "deterministic orchestrator + ADK specialists" (or make the planner an
-   `LlmAgent`). `orchestration.agentModel` currently reports the *specialist* model
-   (`mock-deterministic-v1` / `gemini-2.5-flash`), which is fine once the wording is fixed.
+1. **`README.md`** — rewritten: current Phase 0–4 status, orchestrator + 3 ADK specialists
+   + 4 MCP servers + trained ML service architecture, all env vars, host/container
+   quickstarts, tests, known limitations.
+2. **`docs/designs/SITEMAP.md`** — status added to every entry; links to the new Phase 3
+   and Phase 4 design docs.
+3. **`docs/designs/phase-2-adk-agents.md`** — Status → Implemented; roadmap updated;
+   `AGENT_MODEL`/`AGENT_MAX_TOKENS` documented in §7.6; §7.3 notes that
+   `steps`/`stateTransitions` are persisted as `investigation_events` (Phase 3), not in
+   `result_summary`; deterministic-orchestrator naming clarified in §3.
+4. **Phase 1 tracked exception closed** — `phase-1-mcp-tools.md` §7.3 and §11.2 now record
+   that the entry gate was executed and `MCPToolset` was deliberately not adopted;
+   `AdkMcpToolAdapter` + `McpClientService` is the verified path (unit tests, E2E, demo).
+   The v1 SDK pin is **accepted**, not "must verify".
+5. **New design docs** — `phase-3-memory-guardrails.md` and `phase-4-fare-ml.md`, each
+   with a full `docs/standards/spec-checklist.md` compliance table.
 
-### 5.2 Small correctness/observability gaps found during the audit
+### 5.2 Correctness/observability gaps — status
 
-1. **Persist orchestration metadata.** `InvestigationOrchestrator.execute()` returns
-   `steps` (per-step timings/tokens) and `stateTransitions`, but
-   `InvestigationProcessor.process()` persists only `trace`. Blueprint §13.2 says state
-   transitions must be stored; §17 wants durations/tokens. Cheapest fix: include
-   `steps`/`stateTransitions` in the persisted trace or add `investigation_events`.
-2. **`agent_runs` / `tool_invocations` / `findings` tables** are still absent
-   (`schema.prisma` has only `Trip` + `Investigation`). Phase 3/5 work per blueprint §15.
-3. **Tenant/user scope** — auth is one shared API key; no per-investigation ownership.
-   Blueprint §16.1 requires scoped authorization before multi-user use.
-4. **Stale-investigation sweeper** — deferred to Phase 5 by the Phase 0/1 designs; keep it
-   on the list so a crashed worker cannot leave `PROCESSING` forever.
+1. **Persist orchestration metadata** — **DONE in Phase 3**: durable
+   `investigation_events` for attempts, state transitions and steps.
+2. **`agent_runs` / `tool_invocations` / `findings` tables** — still absent; trace remains
+   in `result_summary` JSONB plus events. Deferred to Phase 5 / hardening.
+3. **Tenant/user scope** — unchanged: one shared API key; memory scope headers are
+   trusted-config only, not an end-user authorization model.
+4. **Stale-investigation sweeper** — still deferred to Phase 5.
 
-### 5.3 Then Phase 3 (Memory & Guardrails)
+### 5.3 Phase 3 and Phase 4 — DONE this session
 
-Scope from `phase-2-adk-agents.md` §1 and blueprint §10:
-`apps/mcp-servers/memory` on `:3004`, `memory_items`/`memory_links`/`procedures` migrations,
-pgvector embeddings, `search_memory`, `save_memory_candidate`, `get_investigation_history`,
-`get_procedure`, `forget_memory`, Redis working-state keys with TTL, scope filters,
-retention/deletion, prompt-injection tests.
+Phase 3 delivered the memory MCP on `:3004`, pgvector episodic memory, trusted scope
+headers, Redis working memory, and durable events (commits `1a48593`, `0238bc7`,
+`faf846b`). Phase 4 delivered the synthetic-data training pipeline and versioned
+inference/explain/anomaly service (commits `ac73646`, `abbba0d`, `3d3647f`).
+Remaining roadmap work is Phase 5 only (§8 below).
 
 ---
 
@@ -315,7 +411,8 @@ retention/deletion, prompt-injection tests.
   host Redis (`localhost:6379`) and Postgres with the demo profile. If
   `ridemind-ai-agent-worker-1` is running, it steals jobs from the in-process test worker:
   the happy path gets a stale 5-step trace and the failure-injection jobs succeed because
-  the container's fare MCP talks to `http://ml-service:8000`, not the E2E stub on 18001.
+  the container's fare MCP talks to `http://ml-service:8000`, not the real ML service the
+  E2E spawns on 18001 with `ENABLE_TEST_TOGGLES`.
   Fix: `docker compose --profile demo stop agent-worker` (keep postgres/redis up), then
   re-run `pnpm --filter api test:e2e`.
 - **Demo default model:** `LLM_PROVIDER=mock` in Compose and `.env.example`. Live Gemini
@@ -330,13 +427,14 @@ retention/deletion, prompt-injection tests.
 ## 7. How to resume
 
 ```bash
-git log --oneline -5          # confirm whether the step-6 commit landed
+git log --oneline -6          # phase 4 steps 1–3 should be at the top
 git status --short            # should be clean if committed
 
 set -a; . ./.env; set +a
 docker compose up -d postgres redis
-pnpm -r test                  # 176 expected
-pnpm --filter api test:e2e    # 9 expected
+pnpm -r test                  # 193 expected
+pnpm --filter api test:e2e    # 9 expected (stop the demo worker first)
+cd services/ml-service && python3 -m pytest   # 17 expected
 ```
 
 If you touch the E2E happy path, keep the two invariants that make it meaningful:
@@ -347,18 +445,21 @@ must be non-`INCONCLUSIVE` (otherwise the test proves nothing about the data pat
 
 ## 8. Open decisions for the next agent / owner
 
-1. **Phase order vs blueprint.** Blueprint §20 puts the real fare model at Phase 1; the repo
-   puts it at Phase 4. Consequence: blueprint DoD "FastAPI serves a versioned fare model"
-   stays unmet until repo Phase 4. Either reorder (do the ML slice before memory) or
-   document the mapping in the README/DoD table. Do not silently renumber phases.
-2. **Demo default provider.** `mock` is deterministic and key-free (good for reviewers), but
-   it is not a real LLM demo. Decide whether the portfolio demo should ship with `gemini`
-   plus a key, and document the fallback.
-3. **Orchestrator identity.** Keep the deterministic planner/synthesis (auditable, cheap,
-   no hallucinated plans) or make planning an ADK agent (matches the blueprint's wording).
-   If you keep it deterministic, fix the naming everywhere and say why.
-4. **Persistence shape.** JSONB-only trace vs `agent_runs`/`tool_invocations`/`findings`
-   tables. JSONB is fine for Phase 2; blueprint §15 expects tables before hardening.
+1. **Phase order vs blueprint.** Resolved by documentation: blueprint §20 puts the real
+   fare model at Phase 1, the repo at Phase 4. Repo numbering remains authoritative; the
+   README roadmap and design docs state the mapping. All blueprint DoD items are now met.
+2. **Demo default provider.** Kept as `LLM_PROVIDER=mock` — deterministic and key-free.
+   Live Gemini requires `LLM_PROVIDER=gemini` **and** `GEMINI_API_KEY`; documented in the
+   README and `.env.example`. Change only if the portfolio demo must show live LLM calls.
+3. **Orchestrator identity.** Kept as a deterministic TypeScript state machine
+   (auditable, cheap, no hallucinated plans); naming is fixed in README, phase-2 design
+   and worker tool descriptions. Only the three specialists are ADK `LlmAgent`s.
+4. **Persistence shape.** JSONB trace + `investigation_events` is sufficient for the
+   portfolio demo; `agent_runs`/`tool_invocations`/`findings` tables remain a Phase 5
+   hardening decision (blueprint §15).
+5. **Real TLC data.** Deliberately not downloaded; all reported metrics are explicitly
+   synthetic. If a real-data vertical slice is later required, keep the shared feature
+   definitions in `ml/features.py` and replace only the dataset + metadata version.
 
 ---
 
@@ -370,3 +471,20 @@ must be non-`INCONCLUSIVE` (otherwise the test proves nothing about the data pat
   BullMQ for bounded retries. The E2E proves both paths.
 - The `mock` scripts in each specialist are deterministic test fixtures, not dead code.
 - Do not add a real Gemini call to CI; the suite must stay key-free.
+
+---
+
+## 10. Final state
+
+- **Repo phases 0–4 are implemented and committed.** Phase 5 (hardening/portfolio
+  polish) is the only remaining roadmap item.
+- **ML provenance:** `v1.0.0-synthetic25k` trained on the committed synthetic CSV;
+  no TLC download, no external data dependency, no runtime training in the image.
+- **Design record:** every phase now has a design doc in `docs/designs/` with a
+  spec-checklist compliance table; the Phase 1 `MCPToolset` exception is closed.
+- **Verification matrix:** see §4. All host tests, builds, contract generation,
+  Python tests, compose config and the ML image build/smoke check passed.
+- **Final demo-profile live investigation:** not re-captured — the Node image rebuild
+  stalled on a slow npm registry (§4.1). The ML image rebuild + compose smoke test passed,
+  and the host E2E suite covers the full Phase 3/4 flow end to end.
+

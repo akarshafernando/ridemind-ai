@@ -185,6 +185,8 @@ using the committed artifact; it is a real model, not a test double.
 | `pnpm -r build` | clean |
 | `pnpm --filter api test:e2e` | 9/9, happy path asserts `v1.0.0-synthetic25k` and `is_stub:false` |
 | `docker compose --profile demo config` | OK |
+| Rebuilt ML image via compose on `:8000` | `/ready` → `v1.0.0-synthetic25k`, `/v1/models/active` → `linear_regression`, `is_stub:false` |
+| Full demo-profile rebuild (all Node images) | Not completed in this session: npm registry latency (10–16 s/package) exceeded the build timeout; see `handoffs/handoff.md` §4.1. Host E2E covers the same flow. |
 
 ---
 
