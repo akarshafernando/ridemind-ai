@@ -21,15 +21,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/models/info": {
+    "/ready": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Model Info */
-        get: operations["model_info_models_info_get"];
+        /** Ready */
+        get: operations["ready_ready_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -38,7 +38,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/predict/fare": {
+    "/v1/models/active": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Active Model */
+        get: operations["active_model_v1_models_active_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/models/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Model Info */
+        get: operations["model_info_v1_models_info_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/predict/fare": {
         parameters: {
             query?: never;
             header?: never;
@@ -47,8 +81,42 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Predict Fare */
-        post: operations["predict_fare_predict_fare_post"];
+        /** Predict Fare V1 */
+        post: operations["predict_fare_v1_v1_predict_fare_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/explain/fare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Explain Fare */
+        post: operations["explain_fare_v1_explain_fare_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/anomalies/score": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Score Anomalies */
+        post: operations["score_anomalies_v1_anomalies_score_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -59,12 +127,148 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActiveModelResponse */
+        ActiveModelResponse: {
+            /** Version */
+            version: string;
+            /** Model Name */
+            model_name: string;
+            /** Model Type */
+            model_type: string;
+            /**
+             * Is Stub
+             * @default false
+             */
+            is_stub: boolean;
+            /** Loaded At */
+            loaded_at: string;
+            /** Metrics */
+            metrics: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            /** Features */
+            features: string[];
+        };
+        /** AnomalyResult */
+        AnomalyResult: {
+            /** Trip Id */
+            trip_id?: string | null;
+            /** Anomaly Score */
+            anomaly_score: number;
+            /** Is Anomalous */
+            is_anomalous: boolean;
+            /** Reason Codes */
+            reason_codes: string[];
+            /** Expected Fare */
+            expected_fare: number;
+            /** Ratio */
+            ratio: number;
+        };
+        /** AnomalyScoreRequest */
+        AnomalyScoreRequest: {
+            /** Trips */
+            trips: components["schemas"]["AnomalyTrip"][];
+        };
+        /** AnomalyScoreResponse */
+        AnomalyScoreResponse: {
+            /** Baseline Ref */
+            baseline_ref: string;
+            /** Model Version */
+            model_version: string;
+            /**
+             * Is Stub
+             * @default false
+             */
+            is_stub: boolean;
+            /**
+             * Currency
+             * @default USD
+             */
+            currency: string;
+            /** Results */
+            results: components["schemas"]["AnomalyResult"][];
+        };
+        /** AnomalyTrip */
+        AnomalyTrip: {
+            /** Trip Id */
+            trip_id?: string | null;
+            /** Fare Amount */
+            fare_amount: number;
+            /** Trip Distance Miles */
+            trip_distance_miles: number;
+            /**
+             * Pickup Datetime
+             * Format: date-time
+             */
+            pickup_datetime: string;
+        };
         /** CalculatedFeatures */
         CalculatedFeatures: {
             /** Trip Distance Miles */
             trip_distance_miles: number;
             /** Is Peak Hour */
             is_peak_hour: boolean;
+            /** Pickup Hour Local */
+            pickup_hour_local: number;
+            /** Pickup Day Of Week */
+            pickup_day_of_week: number;
+            /** Passenger Count */
+            passenger_count: number;
+        };
+        /** ExplainFactor */
+        ExplainFactor: {
+            /** Feature */
+            feature: string;
+            /** Value */
+            value: string | number | boolean;
+            /** Impact */
+            impact: string;
+            /** Contribution Usd */
+            contribution_usd: number;
+            /** Description */
+            description: string;
+        };
+        /** ExplainFareRequest */
+        ExplainFareRequest: {
+            /**
+             * Pickup Datetime
+             * Format: date-time
+             */
+            pickup_datetime: string;
+            /** Trip Distance Miles */
+            trip_distance_miles: number;
+            /** Passenger Count */
+            passenger_count: number;
+            /**
+             * Predicted Fare
+             * @description Reference estimate from estimate_fare
+             */
+            predicted_fare: number;
+        };
+        /** ExplainFareResponse */
+        ExplainFareResponse: {
+            /** Model Version */
+            model_version: string;
+            /** Explanation Method */
+            explanation_method: string;
+            /**
+             * Is Stub
+             * @default false
+             */
+            is_stub: boolean;
+            /**
+             * Currency
+             * @default USD
+             */
+            currency: string;
+            /** Predicted Fare */
+            predicted_fare: number;
+            /** Factors */
+            factors: components["schemas"]["ExplainFactor"][];
+            /** Limitations */
+            limitations: string[];
         };
         /** FarePredictionRequest */
         FarePredictionRequest: {
@@ -101,37 +305,32 @@ export interface components {
             passenger_count: number;
             /**
              * Trip Distance Miles
-             * @description Straight-line distance in miles
+             * @description Route distance in miles (haversine fallback if unknown)
              */
             trip_distance_miles: number;
         };
         /** FarePredictionResponse */
         FarePredictionResponse: {
-            /**
-             * Model Version
-             * @default v0.1.0-stub
-             */
+            /** Model Version */
             model_version: string;
-            /**
-             * Base Fare
-             * @default 18.5
-             */
+            /** Base Fare */
             base_fare: number;
             /**
              * Currency
              * @default USD
              */
             currency: string;
-            /**
-             * Confidence Score
-             * @default 0.85
-             */
+            /** Confidence Score */
             confidence_score: number;
             /**
              * Is Stub
-             * @default true
+             * @default false
              */
             is_stub: boolean;
+            /** Model Type */
+            model_type: string;
+            /** Dataset Version */
+            dataset_version: string;
             calculated_features: components["schemas"]["CalculatedFeatures"];
         };
         /** HTTPValidationError */
@@ -141,41 +340,56 @@ export interface components {
         };
         /** HealthResponse */
         HealthResponse: {
-            /**
-             * Status
-             * @default healthy
-             */
+            /** Status */
             status: string;
+            /** Model Version */
+            model_version?: string | null;
+            /**
+             * Model Ready
+             * @default false
+             */
+            model_ready: boolean;
         };
         /** ModelInfoResponse */
         ModelInfoResponse: {
-            /**
-             * Model Name
-             * @default fare_prediction_stub
-             */
+            /** Model Name */
             model_name: string;
-            /**
-             * Active Version
-             * @default v0.1.0-stub
-             */
+            /** Active Version */
             active_version: string;
-            /**
-             * Model Type
-             * @default heuristic_baseline
-             */
+            /** Model Type */
             model_type: string;
             /**
              * Is Stub
-             * @default true
+             * @default false
              */
             is_stub: boolean;
-            /**
-             * Supported Regions
-             * @default [
-             *       "Manhattan, NY"
-             *     ]
-             */
+            /** Supported Regions */
             supported_regions: string[];
+            /** Dataset Version */
+            dataset_version: string;
+            /** Dataset Sha256 */
+            dataset_sha256: string;
+            /** Metrics */
+            metrics: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            /** Features */
+            features: string[];
+            /** Confidence Score */
+            confidence_score: number;
+            /** Known Skew */
+            known_skew: string[];
+        };
+        /** ReadyResponse */
+        ReadyResponse: {
+            /** Status */
+            status: string;
+            /** Model Version */
+            model_version?: string | null;
+            /** Ready */
+            ready: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -219,7 +433,47 @@ export interface operations {
             };
         };
     };
-    model_info_models_info_get: {
+    ready_ready_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyResponse"];
+                };
+            };
+        };
+    };
+    active_model_v1_models_active_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActiveModelResponse"];
+                };
+            };
+        };
+    };
+    model_info_v1_models_info_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -239,7 +493,7 @@ export interface operations {
             };
         };
     };
-    predict_fare_predict_fare_post: {
+    predict_fare_v1_v1_predict_fare_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -259,6 +513,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FarePredictionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    explain_fare_v1_explain_fare_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExplainFareRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplainFareResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    score_anomalies_v1_anomalies_score_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnomalyScoreRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnomalyScoreResponse"];
                 };
             };
             /** @description Validation Error */

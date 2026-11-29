@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "RideMind ML Service",
-    "description": "Deterministic ML prediction stub and baseline model service for RideMind AI",
-    "version": "0.1.0"
+    "description": "Versioned fare regression model trained on the committed synthetic dataset",
+    "version": "1.0.0"
   },
   "paths": {
     "/health": {
@@ -24,10 +24,46 @@
         }
       }
     },
-    "/models/info": {
+    "/ready": {
+      "get": {
+        "summary": "Ready",
+        "operationId": "ready_ready_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/models/active": {
+      "get": {
+        "summary": "Active Model",
+        "operationId": "active_model_v1_models_active_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActiveModelResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/models/info": {
       "get": {
         "summary": "Model Info",
-        "operationId": "model_info_models_info_get",
+        "operationId": "model_info_v1_models_info_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -42,10 +78,10 @@
         }
       }
     },
-    "/predict/fare": {
+    "/v1/predict/fare": {
       "post": {
-        "summary": "Predict Fare",
-        "operationId": "predict_fare_predict_fare_post",
+        "summary": "Predict Fare V1",
+        "operationId": "predict_fare_v1_v1_predict_fare_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -79,10 +115,284 @@
           }
         }
       }
+    },
+    "/v1/explain/fare": {
+      "post": {
+        "summary": "Explain Fare",
+        "operationId": "explain_fare_v1_explain_fare_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExplainFareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplainFareResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/anomalies/score": {
+      "post": {
+        "summary": "Score Anomalies",
+        "operationId": "score_anomalies_v1_anomalies_score_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnomalyScoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnomalyScoreResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "ActiveModelResponse": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "model_name": {
+            "type": "string",
+            "title": "Model Name"
+          },
+          "model_type": {
+            "type": "string",
+            "title": "Model Type"
+          },
+          "is_stub": {
+            "type": "boolean",
+            "title": "Is Stub",
+            "default": false
+          },
+          "loaded_at": {
+            "type": "string",
+            "title": "Loaded At"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Metrics"
+          },
+          "features": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Features"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version",
+          "model_name",
+          "model_type",
+          "loaded_at",
+          "metrics",
+          "features"
+        ],
+        "title": "ActiveModelResponse"
+      },
+      "AnomalyResult": {
+        "properties": {
+          "trip_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trip Id"
+          },
+          "anomaly_score": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Anomaly Score"
+          },
+          "is_anomalous": {
+            "type": "boolean",
+            "title": "Is Anomalous"
+          },
+          "reason_codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reason Codes"
+          },
+          "expected_fare": {
+            "type": "number",
+            "title": "Expected Fare"
+          },
+          "ratio": {
+            "type": "number",
+            "title": "Ratio"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "anomaly_score",
+          "is_anomalous",
+          "reason_codes",
+          "expected_fare",
+          "ratio"
+        ],
+        "title": "AnomalyResult"
+      },
+      "AnomalyScoreRequest": {
+        "properties": {
+          "trips": {
+            "items": {
+              "$ref": "#/components/schemas/AnomalyTrip"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Trips"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "trips"
+        ],
+        "title": "AnomalyScoreRequest"
+      },
+      "AnomalyScoreResponse": {
+        "properties": {
+          "baseline_ref": {
+            "type": "string",
+            "title": "Baseline Ref"
+          },
+          "model_version": {
+            "type": "string",
+            "title": "Model Version"
+          },
+          "is_stub": {
+            "type": "boolean",
+            "title": "Is Stub",
+            "default": false
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency",
+            "default": "USD"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/AnomalyResult"
+            },
+            "type": "array",
+            "title": "Results"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "baseline_ref",
+          "model_version",
+          "results"
+        ],
+        "title": "AnomalyScoreResponse"
+      },
+      "AnomalyTrip": {
+        "properties": {
+          "trip_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trip Id"
+          },
+          "fare_amount": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Fare Amount"
+          },
+          "trip_distance_miles": {
+            "type": "number",
+            "maximum": 500.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Trip Distance Miles"
+          },
+          "pickup_datetime": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Pickup Datetime"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fare_amount",
+          "trip_distance_miles",
+          "pickup_datetime"
+        ],
+        "title": "AnomalyTrip"
+      },
       "CalculatedFeatures": {
         "properties": {
           "trip_distance_miles": {
@@ -92,15 +402,160 @@
           "is_peak_hour": {
             "type": "boolean",
             "title": "Is Peak Hour"
+          },
+          "pickup_hour_local": {
+            "type": "integer",
+            "title": "Pickup Hour Local"
+          },
+          "pickup_day_of_week": {
+            "type": "integer",
+            "title": "Pickup Day Of Week"
+          },
+          "passenger_count": {
+            "type": "integer",
+            "title": "Passenger Count"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "trip_distance_miles",
-          "is_peak_hour"
+          "is_peak_hour",
+          "pickup_hour_local",
+          "pickup_day_of_week",
+          "passenger_count"
         ],
         "title": "CalculatedFeatures"
+      },
+      "ExplainFactor": {
+        "properties": {
+          "feature": {
+            "type": "string",
+            "title": "Feature"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "title": "Value"
+          },
+          "impact": {
+            "type": "string",
+            "pattern": "^(positive|negative|neutral)$",
+            "title": "Impact"
+          },
+          "contribution_usd": {
+            "type": "number",
+            "title": "Contribution Usd"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "feature",
+          "value",
+          "impact",
+          "contribution_usd",
+          "description"
+        ],
+        "title": "ExplainFactor"
+      },
+      "ExplainFareRequest": {
+        "properties": {
+          "pickup_datetime": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Pickup Datetime"
+          },
+          "trip_distance_miles": {
+            "type": "number",
+            "maximum": 500.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Trip Distance Miles"
+          },
+          "passenger_count": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Passenger Count"
+          },
+          "predicted_fare": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Predicted Fare",
+            "description": "Reference estimate from estimate_fare"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "pickup_datetime",
+          "trip_distance_miles",
+          "passenger_count",
+          "predicted_fare"
+        ],
+        "title": "ExplainFareRequest"
+      },
+      "ExplainFareResponse": {
+        "properties": {
+          "model_version": {
+            "type": "string",
+            "title": "Model Version"
+          },
+          "explanation_method": {
+            "type": "string",
+            "title": "Explanation Method"
+          },
+          "is_stub": {
+            "type": "boolean",
+            "title": "Is Stub",
+            "default": false
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency",
+            "default": "USD"
+          },
+          "predicted_fare": {
+            "type": "number",
+            "title": "Predicted Fare"
+          },
+          "factors": {
+            "items": {
+              "$ref": "#/components/schemas/ExplainFactor"
+            },
+            "type": "array",
+            "title": "Factors"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Limitations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "model_version",
+          "explanation_method",
+          "predicted_fare",
+          "factors",
+          "limitations"
+        ],
+        "title": "ExplainFareResponse"
       },
       "FarePredictionRequest": {
         "properties": {
@@ -148,7 +603,7 @@
             "type": "number",
             "minimum": 0.0,
             "title": "Trip Distance Miles",
-            "description": "Straight-line distance in miles"
+            "description": "Route distance in miles (haversine fallback if unknown)"
           }
         },
         "additionalProperties": false,
@@ -168,13 +623,11 @@
         "properties": {
           "model_version": {
             "type": "string",
-            "title": "Model Version",
-            "default": "v0.1.0-stub"
+            "title": "Model Version"
           },
           "base_fare": {
             "type": "number",
-            "title": "Base Fare",
-            "default": 18.5
+            "title": "Base Fare"
           },
           "currency": {
             "type": "string",
@@ -183,13 +636,20 @@
           },
           "confidence_score": {
             "type": "number",
-            "title": "Confidence Score",
-            "default": 0.85
+            "title": "Confidence Score"
           },
           "is_stub": {
             "type": "boolean",
             "title": "Is Stub",
-            "default": true
+            "default": false
+          },
+          "model_type": {
+            "type": "string",
+            "title": "Model Type"
+          },
+          "dataset_version": {
+            "type": "string",
+            "title": "Dataset Version"
           },
           "calculated_features": {
             "$ref": "#/components/schemas/CalculatedFeatures"
@@ -198,6 +658,11 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "model_version",
+          "base_fare",
+          "confidence_score",
+          "model_type",
+          "dataset_version",
           "calculated_features"
         ],
         "title": "FarePredictionResponse"
@@ -219,50 +684,140 @@
         "properties": {
           "status": {
             "type": "string",
-            "title": "Status",
-            "default": "healthy"
+            "title": "Status"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Version"
+          },
+          "model_ready": {
+            "type": "boolean",
+            "title": "Model Ready",
+            "default": false
           }
         },
         "additionalProperties": false,
         "type": "object",
+        "required": [
+          "status"
+        ],
         "title": "HealthResponse"
       },
       "ModelInfoResponse": {
         "properties": {
           "model_name": {
             "type": "string",
-            "title": "Model Name",
-            "default": "fare_prediction_stub"
+            "title": "Model Name"
           },
           "active_version": {
             "type": "string",
-            "title": "Active Version",
-            "default": "v0.1.0-stub"
+            "title": "Active Version"
           },
           "model_type": {
             "type": "string",
-            "title": "Model Type",
-            "default": "heuristic_baseline"
+            "title": "Model Type"
           },
           "is_stub": {
             "type": "boolean",
             "title": "Is Stub",
-            "default": true
+            "default": false
           },
           "supported_regions": {
             "items": {
               "type": "string"
             },
             "type": "array",
-            "title": "Supported Regions",
-            "default": [
-              "Manhattan, NY"
-            ]
+            "title": "Supported Regions"
+          },
+          "dataset_version": {
+            "type": "string",
+            "title": "Dataset Version"
+          },
+          "dataset_sha256": {
+            "type": "string",
+            "title": "Dataset Sha256"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Metrics"
+          },
+          "features": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Features"
+          },
+          "confidence_score": {
+            "type": "number",
+            "title": "Confidence Score"
+          },
+          "known_skew": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Known Skew"
           }
         },
         "additionalProperties": false,
         "type": "object",
+        "required": [
+          "model_name",
+          "active_version",
+          "model_type",
+          "supported_regions",
+          "dataset_version",
+          "dataset_sha256",
+          "metrics",
+          "features",
+          "confidence_score",
+          "known_skew"
+        ],
         "title": "ModelInfoResponse"
+      },
+      "ReadyResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Version"
+          },
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "ready"
+        ],
+        "title": "ReadyResponse"
       },
       "ValidationError": {
         "properties": {
