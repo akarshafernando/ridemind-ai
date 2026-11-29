@@ -47,6 +47,13 @@ function logToolCall(
   );
 }
 
+/** Duplicate scope headers resolve to the first value, never a joined string. */
+function firstHeader(req: Request, name: string): string | undefined {
+  const distinct = req.headersDistinct?.[name];
+  if (distinct && distinct.length > 0) return distinct[0];
+  return req.header(name) ?? undefined;
+}
+
 function toToolErrorFromException(err: unknown): McpToolError {
   if (err instanceof Error && /must|Invalid|non-empty|at most/i.test(err.message)) {
     return {
@@ -227,8 +234,8 @@ export function createApp(config: MemoryMcpConfig, pool: Pool): Express {
     let scope: MemoryScope;
     try {
       scope = parseMemoryScope({
-        scopeType: req.header('x-ridemind-scope-type') ?? undefined,
-        scopeId: req.header('x-ridemind-scope-id') ?? undefined,
+        scopeType: firstHeader(req, 'x-ridemind-scope-type'),
+        scopeId: firstHeader(req, 'x-ridemind-scope-id'),
       });
     } catch (err) {
       res.status(400).json({

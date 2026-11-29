@@ -6,7 +6,7 @@ import { Pool } from 'pg';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { assertSafeTestDatabase, createPgPool, MemoryRepository } from '@ridemind/database';
-import { MemoryMcpConfig } from '../../src/config';
+import { loadConfig, MemoryMcpConfig } from '../../src/config';
 import { createApp } from '../../src/server';
 
 function loadRepoEnv(): void {
@@ -40,6 +40,49 @@ function payload(result: ToolResult): Record<string, unknown> {
   return JSON.parse(result.content[0].text) as Record<string, unknown>;
 }
 
+function rpcResult(body: string): ToolResult {
+  const dataLine = body
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.startsWith('data: '));
+  const parsed = JSON.parse(dataLine ? dataLine.slice('data: '.length) : body) as {
+    result: ToolResult;
+  };
+  return parsed.result;
+}
+
+/** Node's client preserves duplicate headers that undici/fetch joins. */
+function postJsonRpc(
+  endpoint: string,
+  headers: http.OutgoingHttpHeaders,
+  body: unknown,
+): Promise<{ status: number; body: string }> {
+  const payload = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'content-length': Buffer.byteLength(payload),
+        },
+      },
+      (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => (text += chunk));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: text }));
+      },
+    );
+    req.on('error', reject);
+    req.write(payload);
+    req.end();
+  });
+}
+
 describe('Memory MCP Server', () => {
   let pool: Pool;
   let repository: MemoryRepository;
@@ -47,22 +90,27 @@ describe('Memory MCP Server', () => {
   let url: string;
   const createdIds: string[] = [];
 
-  async function connect(scope: { scopeType: string; scopeId: string }): Promise<{
+  async function connectWithHeaders(headers: HeadersInit): Promise<{
     client: Client;
     transport: StreamableHTTPClientTransport;
   }> {
     const transport = new StreamableHTTPClientTransport(new URL(url), {
-      requestInit: {
-        headers: {
-          'x-mcp-token': AUTH_TOKEN,
-          'x-ridemind-scope-type': scope.scopeType,
-          'x-ridemind-scope-id': scope.scopeId,
-        },
-      },
+      requestInit: { headers },
     });
     const client = new Client({ name: 'test-memory-client', version: '0.1.0' });
     await client.connect(transport);
     return { client, transport };
+  }
+
+  async function connect(scope: { scopeType: string; scopeId: string }): Promise<{
+    client: Client;
+    transport: StreamableHTTPClientTransport;
+  }> {
+    return connectWithHeaders({
+      'x-mcp-token': AUTH_TOKEN,
+      'x-ridemind-scope-type': scope.scopeType,
+      'x-ridemind-scope-id': scope.scopeId,
+    });
   }
 
   beforeAll(async () => {
@@ -113,6 +161,31 @@ describe('Memory MCP Server', () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
     });
     expect(unauthenticated.status).toBe(401);
+
+    const rpcBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const jsonRpcHeaders = {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    };
+    for (const scopeHeaders of [
+      { 'x-ridemind-scope-type': 'bad' },
+      { 'x-ridemind-scope-type': 'tenant', 'x-ridemind-scope-id': 'bad id' },
+      { 'x-ridemind-scope-type': 'tenant' },
+    ]) {
+      const malformed = await fetch(url, {
+        method: 'POST',
+        headers: { ...jsonRpcHeaders, 'x-mcp-token': AUTH_TOKEN, ...scopeHeaders },
+        body: rpcBody,
+      });
+      expect(malformed.status).toBe(400);
+    }
+
+    const defaultScope = await fetch(url, {
+      method: 'POST',
+      headers: { ...jsonRpcHeaders, 'x-mcp-token': AUTH_TOKEN },
+      body: rpcBody,
+    });
+    expect(defaultScope.status).toBe(200);
   });
 
   it('creates a candidate, keeps it unsearchable until curated, and isolates scopes', async () => {
@@ -152,10 +225,17 @@ describe('Memory MCP Server', () => {
       const after = payload(
         (await client.callTool({
           name: 'search_memory',
-          arguments: { traceId: 'mcp-memory-test', query: 'Times Square taxi baseline fares' },
+          arguments: {
+            traceId: 'mcp-memory-test',
+            query: 'Times Square taxi baseline fares',
+            // Attempted privilege escalation through tool arguments.
+            scopeType: 'global',
+            scopeId: '',
+          },
         })) as ToolResult,
       );
       expect(after.count).toBe(1);
+      expect(after.scope).toEqual({ scopeType: 'tenant', scopeId: SCOPE_A.scopeId });
     } finally {
       await transport.close();
       await client.close();
@@ -170,10 +250,41 @@ describe('Memory MCP Server', () => {
         })) as ToolResult,
       );
       expect(result.count).toBe(0);
+      expect(result.scope).toEqual({ scopeType: 'tenant', scopeId: SCOPE_B.scopeId });
     } finally {
       await otherTransport.close();
       await other.close();
     }
+  });
+
+  it('uses the first duplicate scope header and ignores scope tool arguments', async () => {
+    const res = await postJsonRpc(
+      url,
+      {
+        'x-mcp-token': AUTH_TOKEN,
+        'x-ridemind-scope-type': ['tenant', 'global'],
+        'x-ridemind-scope-id': [SCOPE_A.scopeId, SCOPE_B.scopeId],
+      },
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'search_memory',
+          arguments: {
+            traceId: 'mcp-memory-test',
+            query: 'Times Square taxi baseline fares',
+            scopeType: 'global',
+            scopeId: '',
+          },
+        },
+      },
+    );
+    expect(res.status).toBe(200);
+    expect(payload(rpcResult(res.body)).scope).toEqual({
+      scopeType: 'tenant',
+      scopeId: SCOPE_A.scopeId,
+    });
   });
 
   it('reads only approved procedures and can forget a scoped memory', async () => {
@@ -213,5 +324,17 @@ describe('Memory MCP Server', () => {
       await scopedTransport.close();
       await scoped.close();
     }
+  });
+});
+
+describe('Memory MCP production configuration', () => {
+  it('refuses an empty MCP_AUTH_TOKEN when NODE_ENV=production', () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'production',
+        MCP_AUTH_TOKEN: '   ',
+        DATABASE_URL: 'postgresql://ridemind:ridemind_local_password@localhost:5434/ridemind?schema=public',
+      }),
+    ).toThrow('MCP_AUTH_TOKEN must be non-empty when NODE_ENV=production');
   });
 });

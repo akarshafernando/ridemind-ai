@@ -1,6 +1,6 @@
 # RideMind AI
 
-**Geospatial & ML Decision Support Platform** — Phases 0–4 implemented, Phase 5 planned
+**Geospatial & ML Decision Support Platform** — Phases 0–5 implemented
 
 RideMind AI is a distributed backend platform for evaluating urban mobility hypotheses,
 spatial trip density, and fare predictions. A deterministic TypeScript orchestrator
@@ -8,7 +8,7 @@ coordinates three Google ADK specialist agents over four typed Model Context Pro
 (MCP) servers, with Redis working memory, Postgres/pgvector episodic memory, and a
 versioned scikit-learn fare model.
 
-> **Current status:** Phases 0–4 run end to end on **synthetic** seed data
+> **Current status:** All phases run end to end on **synthetic** seed data
 > (`data/seeds/synthetic_25k.csv`). No TLC download is required. The ML service serves
 > `v1.0.0-synthetic25k` (a real `LinearRegression` fit on 25,000 synthetic rows), not a
 > stub. The demo defaults to `LLM_PROVIDER=mock` so it is deterministic and key-free;
@@ -113,10 +113,14 @@ docker compose --profile demo up -d --build
 Convenience scripts:
 
 ```bash
-pnpm demo:up      # docker compose --profile demo up -d --build
-pnpm demo:down    # docker compose --profile demo down
-pnpm demo:logs    # docker compose --profile demo logs -f
+pnpm demo:up           # docker compose --profile demo up -d --build
+pnpm demo:down         # docker compose --profile demo down
+pnpm demo:logs         # docker compose --profile demo logs -f
+pnpm demo:inject-stale # insert one fresh PENDING row with no queue job (sweeper demo)
 ```
+
+The stale-row script requires the exported dev `.env`, refuses any database other than
+`ridemind`, inserts only one new row, and never truncates existing data.
 
 ### Option 2: Host-based local development
 
@@ -166,6 +170,9 @@ pnpm --filter agent-worker start:dev
 | `WORKING_MEMORY_TTL_SECONDS` | `3600` | Redis working-state expiry. |
 | `MCP_TIMEOUT_MS` / `ML_TIMEOUT_MS` | `5000` / `3000` | Per-call timeouts. |
 | `DB_STATEMENT_TIMEOUT_MS` | `3000` | Query timeout (migrations/seed excluded). |
+| `TEST_DATABASE_URL` | `.../ridemind_test` | Only database destructive seed tests may write to; guarded by marker table. |
+| `SWEEPER_*` | `SWEEPER_ENABLED=true`, 30 s interval | Worker-owned recovery of stale PENDING/PROCESSING rows. |
+| `METRICS_ENABLED` | `true` | Node/ML metric producers; `false` hides both metrics endpoints. |
 | `MCP_AUTH_TOKEN` | empty | Dev bypass; required non-empty in production. |
 | `API_KEY_HASH` | hash of `rm_dev_test_key_12345` | Constant-time API key check. |
 | `ENABLE_TEST_TOGGLES` / `SIMULATE_FAILURE` | `false` / empty | E2E-only failure injection; inert unless both configured. |
@@ -184,6 +191,12 @@ in constant time against `API_KEY_HASH`. MCP servers use `x-mcp-token`; the memo
 additionally requires `x-ridemind-scope-type` and `x-ridemind-scope-id` (from trusted
 caller config — memory tools cannot widen their scope).
 
+**Accepted demo limitation:** every caller of the shared development key
+`rm_dev_test_key_12345` gets the same trusted memory scope. This is not per-user or
+per-tenant authorization; real identity-based tenancy is deferred until a trusted
+identity source exists. Scope-boundary tests prove the current header/tool-argument
+boundary, not tenant isolation.
+
 ### Endpoints
 
 | Method & Path | Auth | Description |
@@ -191,6 +204,7 @@ caller config — memory tools cannot widen their scope).
 | `GET /health` | None | Health of PostgreSQL and Redis. |
 | `POST /api/v1/investigations` | `x-api-key` | Zod validation, persist `PENDING`, enqueue BullMQ job. Optional `Idempotency-Key`. |
 | `GET /api/v1/investigations/:id` | `x-api-key` | Status (`PENDING`/`PROCESSING`/`COMPLETED`/`FAILED`) and enriched `DecisionSupportTrace`. |
+| `GET /api/v1/metrics` | `x-api-key` | Node Prometheus-style text metrics; `404` when `METRICS_ENABLED=false`. |
 | `GET /v1/models/active`, `GET /v1/models/info` | internal | Active model version, metrics, features, known skew. |
 | `POST /v1/predict/fare` | internal | Versioned fare prediction with auditable `calculated_features`. |
 | `POST /v1/explain/fare`, `POST /v1/anomalies/score` | internal | Model feature contributions; model-relative anomaly scores. |
@@ -235,10 +249,11 @@ truth for server, client and worker validation.
 set -a; . ./.env; set +a
 docker compose up -d postgres redis
 
-pnpm test                            # 193 tests across 8 packages
-pnpm --filter api test:e2e           # 9 tests: happy path, idempotency, auth, validation, 2 failure paths
-cd services/ml-service && python3 -m pytest   # 16 tests: training + versioned API
+pnpm -r test                         # 237 tests across 9 packages
+pnpm --filter api test:e2e           # 12 tests: happy path, idempotency, auth boundary, validation, 2 failure paths
+cd services/ml-service && python3 -m pytest   # 21 tests: training + versioned API + metrics
 pnpm -r build                        # all TypeScript packages
+pnpm eval                            # 8 key-free fixture cases (provider: mock)
 ```
 
 The E2E suite starts the **real** trained ML service on port 18001 plus in-process MCP
@@ -247,12 +262,16 @@ and `is_stub: false`. If the Docker demo worker is running it can steal jobs fro
 host test worker; stop it first with `docker compose --profile demo stop agent-worker`
 (keep Postgres and Redis up), then re-run `pnpm --filter api test:e2e`.
 
-> `packages/database/test/seed.spec.ts` force-reseeds the dev DB with a 210-row fixture.
-> Restore the demo dataset afterwards with
-> `node packages/database/dist/seed.js --force` (after `pnpm --filter @ridemind/database build`).
+Destructive seed tests now write only to `TEST_DATABASE_URL` (`ridemind_test`), guarded by
+the database name, `current_database()` and a marker table. No force-seed or restore step is
+part of the verification sequence. The stale-row recovery case is exercised by
+`pnpm demo:inject-stale`; see the walkthrough below.
 
-Design documents, phase scope, compliance with `docs/standards/spec-checklist.md`, and
-current verification results are in `docs/designs/SITEMAP.md` and `handoffs/handoff.md`.
+The container-path runbook and its recorded container-verified evidence are in
+[`docs/walkthrough/portfolio-demo.md`](./docs/walkthrough/portfolio-demo.md) and
+[`docs/walkthrough/evidence/2026-11-29-container.md`](./docs/walkthrough/evidence/2026-11-29-container.md).
+Design documents, phase scope, compliance with `docs/standards/spec-checklist.md`, and current
+verification results are in `docs/designs/SITEMAP.md` and `handoffs/handoff.md`.
 
 ---
 
@@ -265,7 +284,7 @@ current verification results are in `docs/designs/SITEMAP.md` and `handoffs/hand
 | **Phase 2** | ADK Orchestrator & Specialist Agents | Three ADK specialists, deterministic orchestrator/state machine, evidence-linked trace | **Implemented** |
 | **Phase 3** | Memory & Guardrails | Memory MCP, pgvector episodic memory, trusted scope headers, Redis working memory, durable events | **Implemented** |
 | **Phase 4** | Fare ML Vertical Slice | Shared features, versioned scikit-learn artifact on synthetic 25k, versioned FastAPI inference/explain/anomaly routes | **Implemented** |
-| **Phase 5** | Hardening & Portfolio Demo | Evaluation harness, stale-investigation sweeper, tenant scope, portfolio walk-through | Planned |
+| **Phase 5** | Hardening & Portfolio Demo | Evaluation harness, stale-investigation sweeper, isolated test DB, structured logs/metrics, accepted tenant boundary, portfolio walk-through | **Implemented** |
 
 ## Known limitations
 
@@ -273,5 +292,10 @@ current verification results are in `docs/designs/SITEMAP.md` and `handoffs/hand
 - Training uses metered route distance; callers without a route get a straight-line
   haversine fallback. This train/serve skew is documented in `active.json` and echoed in
   `calculated_features` (see `docs/designs/phase-4-fare-ml.md` §3).
-- The public API uses one shared `x-api-key`; there is no tenant/user isolation yet.
-- Crashed workers can leave `PROCESSING` rows; an automatic sweeper is planned for Phase 5.
+- The public API uses one shared `x-api-key`; every caller shares one trusted memory scope.
+  This is not tenant/user isolation; real identity-based tenancy needs a trusted identity
+  source and remains deferred.
+- The 32-dimension memory embedding is deterministic feature hashing, not a trained semantic
+  retriever; repeated-investigation recall is not claimed as a pass condition.
+- Fare anomaly scores are model-relative signals for read-only decision support, not proof
+  of fraud or wrongdoing.

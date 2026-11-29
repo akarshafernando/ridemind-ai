@@ -4,8 +4,8 @@
 **Repo:** `ridemind-ai` (pnpm monorepo)
 **Branch:** `main`
 **Base commit:** `3820043 feat: add ML service API tests per design draft §3.2.2 and spec-checklist §1.5, §4`
-**Session focus:** Phase 2 Step 6 close-out, then **repo Phase 3 (Memory & Guardrails)** and **repo Phase 4 (Fare ML vertical slice on the committed synthetic dataset)**. User explicitly deferred the real TLC download; no dataset download is required for Phase 4.
-**Session status:** In progress — see §0 implementation log. Commits are made per independently testable step.
+**Session focus:** Phase 2 Step 6 close-out, then **repo Phase 3 (Memory & Guardrails)** and **repo Phase 4 (Fare ML vertical slice on the committed synthetic dataset)**. User explicitly deferred the real TLC download; no dataset download is required for Phase 4. Phase 5 hardening close-out is recorded in §21.
+**Session status:** Complete — Phase 5 Step 3c committed as the final implementation commit (`HEAD` at close-out); see §0 implementation log and §21. Commits were made per independently testable step; no push has been performed.
 
 > Read `AGENTS.md` first: before drafting or reviewing any design, read
 > `docs/standards/spec-checklist.md` and answer or mark every item N/A.
@@ -25,6 +25,11 @@
 | Phase 4 Step 3 — fare MCP/contracts + E2E assertions | `3d3647f` | Done | fare MCP 9/9; `pnpm -r test` 193 pass; API E2E 9/9 against the trained artifact; `pnpm -r build` clean |
 | Docker/ML build fix — robust dataset path + pip retries | `cc9a804` | Done | Python suite 17/17; ML image built + smoke-tested via compose (`/ready`, `/v1/models/active`); Node image rebuild stalled on npm registry (§4.1) |
 | Docs close-out (README, SITEMAP, phase-3/4 designs, tracked exception) | `e64ed2f` | Done | Phase 3/4 design docs added; Phase 1 `MCPToolset` exception closed; README/SITEMAP current |
+| Phase 5 Step R — hardening design | `0d18082` | Done | Design + sitemap entry drafted against `docs/standards/spec-checklist.md` |
+| Phase 5 review reports | `5d18e48`, `d9f51ba` | Done | Seven review reports; all 17 goldfish items marked `FIXED`; zero open 🔴 blockers |
+| Phase 5 Step 3a — sweeper + test DB isolation | `929fd1d` | Done | Full §10 verification passed; sweeper, guard and marker-table isolation covered |
+| Phase 5 Step 3b — eval + observability | `be043bb` | Done | Full §10 verification passed; `pnpm eval` 8/8 key-free cases; API/ML metrics live-checked |
+| Phase 5 Step 3c — tenant boundary + walkthrough + close-out | `HEAD` at close-out | Done | Full §10 verification passed; API key and memory scope boundary tests pass; container-verified walkthrough evidence (§21) |
 
 ### Phase 3 Step 1 details
 
@@ -121,7 +126,7 @@ blueprint's §20 order — see §8 "Open decisions".
 | Phase 2 | ADK Orchestrator & Specialist Agents | **Complete** (Steps 1–6 + docs close-out) |
 | Phase 3 | Memory & Guardrails | **Complete** (Steps 1–3) |
 | Phase 4 | Fare ML Vertical Slice (real model replaces stub) | **Complete** (Steps 1–3 on synthetic data) |
-| Phase 5 | Hardening & Portfolio Demo | Planned |
+| Phase 5 | Hardening & Portfolio Demo | **Implemented and verified** (Steps 3a–3c committed — see §21) |
 
 ### Blueprint §21 Definition of Done (first backend milestone)
 
@@ -138,8 +143,8 @@ blueprint's §20 order — see §8 "Open decisions".
 | Episodic memory via pgvector | ✅ memory MCP + worker candidate writes (deterministic feature-hash embedding, curated before retrieval) |
 | Redis working memory with TTLs | ✅ bounded, TTL'd task state |
 | Invalid input / unavailable dependencies fail safely | ✅ E2E failure-injection passes |
-| Scope checks prevent unauthorized access | ⚠️ memory tools enforce trusted-header scopes, but the public API still uses a single shared `x-api-key`; no tenant/user isolation |
-| One end-to-end test of the full flow | ✅ rewritten this session, 9/9 passing |
+| Scope checks prevent unauthorized access | ⚠️ memory tools enforce trusted-header scopes, but the public API still uses a single shared `x-api-key`; no tenant/user isolation. Accepted for the portfolio demo and bounded by tests — see §21 |
+| One end-to-end test of the full flow | ✅ rewritten this session; 12/12 passing after Phase 5 boundary cases |
 
 ---
 
@@ -327,19 +332,52 @@ curl -s -X POST http://localhost:3000/api/v1/investigations \
   `{"status":"ready","model_version":"v1.0.0-synthetic25k","ready":true}` and
   `/v1/models/active` → `linear_regression`, `is_stub:false`. A 2.5-mile prediction
   returned `18.78` USD.
-- ⚠️ A **fresh full-profile rebuild including the Node images** was attempted twice and
-  timed out (15 min each): `registry.npmjs.org` was returning per-package responses in
-  10–16 s during `pnpm install`, so `mcp-memory` and `agent-worker` images did not finish.
-  No new live investigation was captured in this session. The earlier Phase 2 demo run
-  (documented above) remains the last container-level end-to-end evidence; Phase 3/4 code
-  is covered by the host E2E suite, which starts the four MCP servers and the real trained
-  ML service in-process.
-- To finish the container check when the registry is responsive:
-  `docker compose --profile demo up -d --build`, then run the curl/poll block above.
+- A fresh full-profile rebuild including the Node images initially stalled on the slow npm
+  registry. Once the registry became responsive, the remaining images were rebuilt
+  sequentially and the full demo stack passed the end-to-end walkthrough. See §21.2 and
+  `docs/walkthrough/evidence/2026-11-29-container.md`.
+- To repeat the container check: `docker compose --profile demo up -d --build`, then run the
+  curl/poll block above.
 
-Fix for the slow rebuild: run `docker compose --profile demo build` once on a network with
-a responsive npm registry (the Dockerfiles and compose config are already correct). Do
-**not** change dependency versions to work around this transient network condition.
+The API, agent-worker and migrate-seed Dockerfiles needed the observability package copy
+recorded in §21.3. With those fixes a fresh build completed and the container walkthrough
+passed. Do **not** change dependency versions to work around transient network conditions.
+
+### 4.2 Phase 5 final verification (3c)
+
+```bash
+set -a; . ./.env; set +a
+docker compose up -d postgres redis
+pnpm db:migrate
+pnpm db:seed                         # skipped: local trips already exist
+pnpm db:test:prepare
+pnpm -r build
+pnpm -r test
+docker compose --profile demo stop agent-worker
+pnpm --filter api test:e2e
+cd services/ml-service && python3 -m pytest
+cd -
+docker compose --profile demo config
+docker compose --profile demo build api agent-worker migrate-seed mcp-analytics mcp-mobility
+docker compose --profile demo up -d
+```
+
+| Command | Result |
+|---|---|
+| `pnpm db:migrate` / `pnpm db:seed` | migrations current; seed skipped (idempotent, trips already present) |
+| `pnpm db:test:prepare` | `ridemind_test` prepared with marker guard |
+| `pnpm -r build` | exit 0, all 9 TypeScript packages |
+| `pnpm -r test` | **237 passed** — database 19, observability 8, contracts 25, fare 9, analytics 37, memory 7, api 13, mobility 24, agent-worker 95 |
+| `pnpm --filter api test:e2e` | **12 passed** — original 9 plus 3 API-key boundary cases (worker stopped first) |
+| `python3 -m pytest` (ml-service) | **21 passed** (includes observability) |
+| `pnpm eval` | 8 cases, `provider: "mock"`, `allPassed: true` |
+| `docker compose --profile demo config` | exit 0 |
+| `docker compose --profile demo build` (remaining 5 images) | exit 0; fresh api, worker, migrate-seed and MCP images |
+| Container walkthrough | exit 0; full Compose stack, no host API/worker; see evidence file |
+
+No force-seed, restore, TLC download, live Gemini call or dependency version change was
+used. The container-verified live walkthrough is recorded in
+`docs/walkthrough/evidence/2026-11-29-container.md`.
 
 ---
 
@@ -367,11 +405,14 @@ a responsive npm registry (the Dockerfiles and compose config are already correc
 
 1. **Persist orchestration metadata** — **DONE in Phase 3**: durable
    `investigation_events` for attempts, state transitions and steps.
-2. **`agent_runs` / `tool_invocations` / `findings` tables** — still absent; trace remains
-   in `result_summary` JSONB plus events. Deferred to Phase 5 / hardening.
+2. **`agent_runs` / `tool_invocations` / `findings` tables** — still absent by design;
+   trace remains in `result_summary` JSONB plus events. Phase 5 closed this decision with
+   a revisit trigger (§21); no new business tables were added.
 3. **Tenant/user scope** — unchanged: one shared API key; memory scope headers are
-   trusted-config only, not an end-user authorization model.
-4. **Stale-investigation sweeper** — still deferred to Phase 5.
+   trusted-config only, not an end-user authorization model. Phase 5 accepted and tested
+   this boundary for the portfolio demo (§21); real identity-based tenancy is deferred.
+4. **Stale-investigation sweeper** — delivered in Phase 5 Step 3a (§21), including stale
+   row recovery, terminal-stamp helper and test-database isolation.
 
 ### 5.3 Phase 3 and Phase 4 — DONE this session
 
@@ -379,7 +420,7 @@ Phase 3 delivered the memory MCP on `:3004`, pgvector episodic memory, trusted s
 headers, Redis working memory, and durable events (commits `1a48593`, `0238bc7`,
 `faf846b`). Phase 4 delivered the synthetic-data training pipeline and versioned
 inference/explain/anomaly service (commits `ac73646`, `abbba0d`, `3d3647f`).
-Remaining roadmap work is Phase 5 only (§8 below).
+Remaining roadmap work after Phase 4 was Phase 5 only; its close-out is recorded in §21.
 
 ---
 
@@ -397,7 +438,7 @@ Remaining roadmap work is Phase 5 only (§8 below).
   `current_database()` agrees, and `ridemind_test_marker` carries the label
   `ridemind_test`. Prepare it once with `set -a; . ./.env; set +a; pnpm db:test:prepare`.
   `pnpm -r test` no longer replaces the dev dataset; read-only E2E still uses `ridemind`.
-  If you explicitly need the legacy force-seed recovery, it is the only destructive
+  If you explicitly need the legacy force-seed recovery (not used in Phase 5), it is the only destructive
   command below and it truncates the dev `trips` table — check the database name first:
   ```bash
   set -a; . ./.env; set +a
@@ -431,14 +472,14 @@ Remaining roadmap work is Phase 5 only (§8 below).
 ## 7. How to resume
 
 ```bash
-git log --oneline -6          # phase 4 steps 1–3 should be at the top
-git status --short            # should be clean if committed
+git log --oneline -12         # Phase 5 design, reviews, 3a/3b and final 3c at the top
+git status --short            # clean at close-out
 
 set -a; . ./.env; set +a
 docker compose up -d postgres redis
-pnpm -r test                  # 193 expected
-pnpm --filter api test:e2e    # 9 expected (stop the demo worker first)
-cd services/ml-service && python3 -m pytest   # 17 expected
+pnpm -r test                  # 237 expected
+pnpm --filter api test:e2e    # 12 expected (stop the demo worker first)
+cd services/ml-service && python3 -m pytest   # 21 expected
 ```
 
 If you touch the E2E happy path, keep the two invariants that make it meaningful:
@@ -459,8 +500,9 @@ must be non-`INCONCLUSIVE` (otherwise the test proves nothing about the data pat
    (auditable, cheap, no hallucinated plans); naming is fixed in README, phase-2 design
    and worker tool descriptions. Only the three specialists are ADK `LlmAgent`s.
 4. **Persistence shape.** JSONB trace + `investigation_events` is sufficient for the
-   portfolio demo; `agent_runs`/`tool_invocations`/`findings` tables remain a Phase 5
-   hardening decision (blueprint §15).
+   portfolio demo; `agent_runs`/`tool_invocations`/`findings` tables were reviewed in Phase 5
+   and deliberately not added (§21; blueprint §15). Revisit with a real indexed per-tool
+   query or a second tenant.
 5. **Real TLC data.** Deliberately not downloaded; all reported metrics are explicitly
    synthetic. If a real-data vertical slice is later required, keep the shared feature
    definitions in `ml/features.py` and replace only the dataset + metadata version.
@@ -481,14 +523,78 @@ must be non-`INCONCLUSIVE` (otherwise the test proves nothing about the data pat
 ## 10. Final state
 
 - **Repo phases 0–4 are implemented and committed.** Phase 5 (hardening/portfolio
-  polish) is the only remaining roadmap item.
+  polish) is implemented; see §21 for the final Step 3c state.
 - **ML provenance:** `v1.0.0-synthetic25k` trained on the committed synthetic CSV;
   no TLC download, no external data dependency, no runtime training in the image.
 - **Design record:** every phase now has a design doc in `docs/designs/` with a
   spec-checklist compliance table; the Phase 1 `MCPToolset` exception is closed.
-- **Verification matrix:** see §4. All host tests, builds, contract generation,
-  Python tests, compose config and the ML image build/smoke check passed.
-- **Final demo-profile live investigation:** not re-captured — the Node image rebuild
-  stalled on a slow npm registry (§4.1). The ML image rebuild + compose smoke test passed,
-  and the host E2E suite covers the full Phase 3/4 flow end to end.
+- **Verification matrix:** see §4 and §4.2. All host tests, builds, contract generation,
+  Python tests, compose config and the ML image build/smoke check passed. Phase 5 host
+  verification is in §4.2.
+- **Final demo-profile live investigation:** §4.1 records the earlier partial container
+  check caused by a slow npm registry; Phase 5 walkthrough evidence is recorded under
+  `docs/walkthrough/evidence/` (§21).
+
+---
+
+## 21. Phase 5 hardening close-out (2026-11-29)
+
+**Status.** All Phase 5 implementation steps are committed: 3a `929fd1d`, 3b `be043bb`,
+3c `HEAD` at close-out (final commit of this session, author `Akarsha Fernando`, date
+`2026-11-29`; its hash is intentionally not repeated inside the commit).
+Step 3c adds the API-key boundary E2E, memory scope boundary tests, the stale-row injection
+script, the portfolio walkthrough, evidence and the documentation close-out. The commit order
+is exactly the one requested: design/review → 3a → 3b → 3c. The working tree is clean and no
+push was performed.
+
+**Evidence status.** The recorded walkthrough is container-verified end to end with the full
+Compose demo stack; no host API or worker process was used. See §21.2 and
+`docs/walkthrough/evidence/2026-11-29-container.md`.
+
+### 21.1 Decisions closed
+
+| Decision | Closed outcome |
+|---|---|
+| Tenant scope (design §2.2) | **Accepted for the portfolio demo.** One shared `x-api-key` (`rm_dev_test_key_12345`) maps to one trusted memory scope. Missing/empty/malformed/wrong/duplicate keys are denied; duplicate scope headers use the first value; tool arguments cannot widen the header-derived scope; cross-scope search returns no rows. Real identity-based tenancy needs a trusted identity source and is deferred. Two callers with the demo key can still read the same investigations — this is stated in README, `.env.example`, the walkthrough and the design. |
+| Persistence shape (design §2.3) | **No new business tables.** `result_summary` JSONB + `investigation_events` remain authoritative. Only `sweeper_recovery_count` and two indexes were added. Revisit indexed per-tool queries or a second tenant before adding `agent_runs`/`tool_invocations`/`findings`. |
+| Sweeper ownership (design §2.4) | Worker-owned timer with one shared `stampTerminalFailure` helper; terminal rows authoritative, conditional status writes, late completion emits `LATE_COMPLETION_AFTER_TERMINAL_FAILURE`. BullMQ stalled settings are complementary only. |
+| Test database | Destructive seed tests require `TEST_DATABASE_URL`, database name `ridemind_test`, `current_database()` agreement and the marker table. `pnpm -r test` no longer rewrites the dev dataset. |
+| Observability | Shared `packages/observability` for Node JSON logs/metrics; stdlib Python metrics. `METRICS_ENABLED=false` disables producers and returns 404 from both metrics endpoints. No runtime dependency changes. |
+| Eval | Eight fixture cases run with `LLM_PROVIDER=mock NODE_ENV=test`; no API key and no live Gemini call. |
+
+### 21.2 Verification and evidence
+
+The full Step 3c command sequence is in §4.2: builds clean, 237 Node tests, 12 API E2E
+tests, 21 Python tests, `pnpm eval` 8/8 mock cases, and
+`docker compose --profile demo config` exit 0. No force-seed or destructive restore was
+run; the legacy recovery command remains only in §6 and still carries its mandatory
+`current_database()` check.
+
+The runbook is `docs/walkthrough/portfolio-demo.md`. Its recorded run is
+`docs/walkthrough/evidence/2026-11-29-container.md`. After the earlier registry stall, all
+remaining demo images were rebuilt, `docker compose --profile demo up -d` started the full
+stack, and the container worker was confirmed with `LLM_PROVIDER=mock` and zero host
+API/worker processes. The evidence is **container-verified**: a live submit/poll with the
+trained non-stub model (`COMPLETED`, six steps, three specialists with seven evidence tools),
+persisted `investigation_events`, container-worker stale-row recovery via
+`pnpm demo:inject-stale`, the wrong-DB guard, API/ML metrics, 401 auth probes and the key-free
+eval. The walkthrough explicitly makes no claim of repeat-memory semantic recall, live
+Gemini, TLC data, a fresh-clone 25k dataset, or fraud proof.
+
+### 21.3 Checklist exception (one commit per layer)
+
+`docs/standards/spec-checklist.md` §8 prefers one commit per independently testable step.
+The user mandated exactly three implementation commits (3a, 3b, 3c), each crossing more
+than one file/layer. This is the reasoned exception already recorded in
+`docs/designs/phase-5-hardening.md` §1 and §13: the commits are in the required order,
+each has its own full verification run, and no further layer mixing was introduced. The
+design/review commits are separate.
+
+One additional, explicitly approved exception is included here: Step 3b added
+`@ridemind/observability` as a workspace dependency but the committed 3b did not copy that
+package into the API, agent-worker and migrate-seed Dockerfiles, so
+`docker compose --profile demo build` failed before the walkthrough could run. The user
+approved carrying those small Dockerfile fixes in Step 3c rather than amending the
+already-committed 3b, preserving the required commit order. No dependency version changed
+and `pnpm-lock.yaml` is untouched.
 

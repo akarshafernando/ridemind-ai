@@ -14,6 +14,7 @@ COPY apps/api/package.json ./apps/api/
 COPY apps/agent-worker/package.json ./apps/agent-worker/
 COPY packages/contracts/package.json ./packages/contracts/
 COPY packages/database/package.json ./packages/database/
+COPY packages/observability/package.json ./packages/observability/
 COPY packages/tsconfig/package.json ./packages/tsconfig/
 
 # Install all deps so Prisma CLI is retained in the final layer for migrate deploy
