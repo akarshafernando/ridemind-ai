@@ -1,0 +1,54 @@
+{
+  "artifact": "fare_model_v1.0.0-synthetic25k.joblib",
+  "confidence_score": 0.7855,
+  "currency": "USD",
+  "dataset": "synthetic_25k.csv",
+  "dataset_provenance": "synthetic_25k.csv (not real NYC TLC data)",
+  "dataset_sha256": "078d560d71b8a6579120555c9baf2212179be7673fde340d62c15567a3de59e5",
+  "features": [
+    "trip_distance_miles",
+    "passenger_count",
+    "pickup_hour_local",
+    "pickup_day_of_week",
+    "is_peak_hour"
+  ],
+  "is_stub": false,
+  "known_skew": [
+    "Training uses the CSV's metered trip_distance; inference falls back to straight-line haversine distance when the caller does not supply trip_distance_miles. Supply the real route distance in production.",
+    "Timestamps are normalized to America/New_York local hour for both training and inference; the CSV stores naive local times.",
+    "Metrics are measured on the synthetic holdout and do not generalize to real NYC TLC trips."
+  ],
+  "metrics": {
+    "baseline_mean": {
+      "mae": 4.4509,
+      "r2": -0.0,
+      "rmse": 5.3239
+    },
+    "challenger_random_forest": {
+      "mae": 3.9017,
+      "r2": 0.2832,
+      "rmse": 4.5073
+    },
+    "linear_regression": {
+      "mae": 3.8769,
+      "r2": 0.2941,
+      "rmse": 4.4731
+    }
+  },
+  "model_name": "fare_prediction",
+  "model_type": "linear_regression",
+  "row_count": 25000,
+  "selection_metric": "mae (lower is better; rmse as tie-breaker)",
+  "split": {
+    "cutoff": "2015-01-27 09:05:00",
+    "test_fraction": 0.2,
+    "type": "time_ordered"
+  },
+  "supported_regions": [
+    "Manhattan, NY"
+  ],
+  "test_rows": 5000,
+  "train_rows": 20000,
+  "trained_at": "2026-11-29T03:32:35.798573+00:00",
+  "version": "v1.0.0-synthetic25k"
+}
