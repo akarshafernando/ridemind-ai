@@ -87,11 +87,11 @@ describe('InvestigationProcessor', () => {
   });
 
   beforeEach(() => {
-    mockPrismaUpdate = jest.fn().mockResolvedValue({});
+    mockPrismaUpdate = jest.fn().mockResolvedValue({ count: 1 });
     mockEventCreate = jest.fn().mockResolvedValue({});
     mockEventCreateMany = jest.fn().mockResolvedValue({ count: 0 });
     (getPrismaClient as jest.Mock).mockReturnValue({
-      investigation: { update: mockPrismaUpdate },
+      investigation: { updateMany: mockPrismaUpdate },
       investigationEvent: { create: mockEventCreate, createMany: mockEventCreateMany },
     });
 
@@ -112,20 +112,26 @@ describe('InvestigationProcessor', () => {
 
     const trace = await processor.process(makeJob());
 
-    // First update: PROCESSING
+    // First conditional write: PROCESSING
     expect(mockPrismaUpdate).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        where: { id: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d' },
+        where: expect.objectContaining({
+          id: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d',
+          status: { in: ['PENDING', 'PROCESSING'] },
+        }),
         data: expect.objectContaining({ status: 'PROCESSING' }),
       }),
     );
 
-    // Second update: COMPLETED
+    // Second conditional write: COMPLETED
     expect(mockPrismaUpdate).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        where: { id: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d' },
+        where: {
+          id: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d',
+          status: 'PROCESSING',
+        },
         data: expect.objectContaining({ status: 'COMPLETED' }),
       }),
     );
@@ -194,5 +200,34 @@ describe('InvestigationProcessor', () => {
     await expect(processor.process(makeJob())).rejects.toThrow();
 
     expect(mockPrismaUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('records a late completion instead of overwriting a terminal row', async () => {
+    mockPrismaUpdate
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      const processor = new InvestigationProcessor(mockMcpClient, {
+        specialists: [
+          createSpecialist('mobility'),
+          createSpecialist('market_analytics'),
+          createSpecialist('pricing'),
+        ],
+      });
+
+      await processor.process(makeJob());
+
+      expect(mockEventCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            eventType: 'LATE_COMPLETION_AFTER_TERMINAL_FAILURE',
+          }),
+        }),
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

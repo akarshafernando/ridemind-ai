@@ -392,19 +392,23 @@ Remaining roadmap work is Phase 5 only (§8 below).
 - **Prisma + `.env`:** `pnpm --filter @ridemind/database exec prisma migrate deploy` does
   **not** pick up the repo-root `.env` (cwd is the package). Export it first:
   `set -a; . ./.env; set +a`.
-- **⚠️ `packages/database/test/seed.spec.ts` is destructive.** It calls
-  `seedTrips({ force: true })` against the DB named `ridemind` and replaces the 25k demo
-  dataset with the 210-row fixture `test/fixtures/test_sample_100.csv`. `pnpm -r test`
-  therefore leaves the dev DB with 210 trips, all with the same timestamp
-  (`2015-01-15 10:00`). The E2E still passes on that fixture (5 trips within 500m, 210 in
-  the window). To restore the demo dataset:
+- **Phase 5 destructive test database.** `packages/database/test/seed.spec.ts` now uses
+  `TEST_DATABASE_URL` and refuses to write unless the URL names `ridemind_test`,
+  `current_database()` agrees, and `ridemind_test_marker` carries the label
+  `ridemind_test`. Prepare it once with `set -a; . ./.env; set +a; pnpm db:test:prepare`.
+  `pnpm -r test` no longer replaces the dev dataset; read-only E2E still uses `ridemind`.
+  If you explicitly need the legacy force-seed recovery, it is the only destructive
+  command below and it truncates the dev `trips` table — check the database name first:
   ```bash
   set -a; . ./.env; set +a
+  psql "$DATABASE_URL" -Atc 'SELECT current_database()'   # must print ridemind
   pnpm --filter @ridemind/database build
   node packages/database/dist/seed.js --force
   ```
-  Real fix (Phase 5): a separate `ridemind_test` database or `TEST_DATABASE_URL`, and make
-  the safety guard check a marker table/flag rather than only `current_database()`.
+- **Phase 5 sweeper.** The worker owns `SWEEPER_*` settings in `.env.example`; BullMQ
+  `stalledInterval`/`maxStalledCount` are complementary. Startup runs one reconciliation
+  sweep before accepting jobs. `packages/database` build regenerates the Prisma client
+  after schema changes, so `pnpm -r build` must precede tests.
 - **Ports:** API 3000, ML 8000, fare MCP 3001, analytics 3002, mobility 3003,
   memory MCP 3004. MCP servers bind `127.0.0.1` in Compose.
 - **⚠️ Stop the Docker demo worker before running host E2E.** The E2E harness shares the

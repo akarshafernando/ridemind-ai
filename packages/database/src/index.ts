@@ -3,6 +3,7 @@ import { Pool, PoolConfig } from 'pg';
 
 export * from '@prisma/client';
 export * from './memory';
+export * from './test-db';
 
 export interface DatabaseConfig {
   connectionString?: string;
@@ -30,7 +31,26 @@ export function createPgPool(config?: DatabaseConfig): Pool {
 }
 
 export function createPrismaClient(): PrismaClient {
-  return new PrismaClient();
+  const rawUrl = process.env.DATABASE_URL;
+  if (!rawUrl) {
+    return new PrismaClient();
+  }
+
+  // Prisma v6 accepts PostgreSQL libpq options through the connection URL.
+  // URL encoding keeps the space in `-c statement_timeout` intact.
+  const timeoutMs = process.env.DB_STATEMENT_TIMEOUT_MS
+    ? parseInt(process.env.DB_STATEMENT_TIMEOUT_MS, 10)
+    : 3000;
+  const url = new URL(rawUrl);
+  url.searchParams.delete('options');
+  const separator = url.toString().includes('?') ? '&' : '?';
+  const datasourceUrl = `${url.toString()}${separator}options=-c%20statement_timeout=${
+    Number.isFinite(timeoutMs) ? timeoutMs : 3000
+  }`;
+
+  return new PrismaClient({
+    datasources: { db: { url: datasourceUrl } },
+  });
 }
 
 let prismaInstance: PrismaClient | null = null;

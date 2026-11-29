@@ -53,11 +53,23 @@ export class InvestigationProcessor {
       `[InvestigationProcessor] Processing job ${job.id} [traceId: ${traceId}] attempt ${attempt}`,
     );
 
-    // ── 1. Mark PROCESSING ──────────────────────────────────────────────────
-    await this.prisma.investigation.update({
-      where: { id: investigationId },
+    // ── 1. Claim PROCESSING conditionally ──────────────────────────────────
+    // A sweeper may already have stamped FAILED. Never overwrite that row.
+    const claim = await this.prisma.investigation.updateMany({
+      where: {
+        id: investigationId,
+        status: { in: ['PENDING', 'PROCESSING'] },
+      },
       data: { status: 'PROCESSING', started_at: new Date() },
     });
+    if (claim.count === 0) {
+      await this.recordEvent(investigationId, {
+        eventType: 'WRITE_SKIPPED_TERMINAL_STATUS',
+        state: 'PROCESSING',
+        attempt,
+        details: { jobId: job.id ?? null, reason: 'claim skipped: row is terminal' },
+      });
+    }
     await this.recordEvent(investigationId, {
       eventType: 'ATTEMPT_STARTED',
       state: 'PROCESSING',
@@ -119,14 +131,28 @@ export class InvestigationProcessor {
       );
     }
 
-    await this.prisma.investigation.update({
-      where: { id: investigationId },
+    // A sweeper may have stamped FAILED while the orchestrator was running.
+    // The conditional write keeps that terminal row authoritative.
+    const completed = await this.prisma.investigation.updateMany({
+      where: { id: investigationId, status: 'PROCESSING' },
       data: {
         status: 'COMPLETED',
         result_summary: trace as unknown as object,
         completed_at: new Date(),
       },
     });
+    if (completed.count === 0) {
+      await this.recordEvent(investigationId, {
+        eventType: 'LATE_COMPLETION_AFTER_TERMINAL_FAILURE',
+        state: 'COMPLETED',
+        attempt,
+        details: { jobId: job.id ?? null, reason: 'row is terminal' },
+      });
+      console.warn(
+        `[InvestigationProcessor] [traceId: ${traceId}] Completion skipped: row is terminal`,
+      );
+      return trace;
+    }
 
     console.log(`[InvestigationProcessor] [traceId: ${traceId}] Investigation COMPLETED`);
     return trace;

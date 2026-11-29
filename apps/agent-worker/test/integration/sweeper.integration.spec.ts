@@ -1,0 +1,123 @@
+import { Queue } from 'bullmq';
+import { PrismaClient, getTestDatabaseUrl } from '@ridemind/database';
+import { InvestigationJobPayload } from '@ridemind/contracts';
+import {
+  InvestigationSweeper,
+  SweeperConfig,
+} from '../../src/sweeper/investigation.sweeper';
+
+const config: SweeperConfig = {
+  enabled: true,
+  intervalMs: 50,
+  pendingAfterMs: 0,
+  processingAfterMs: 200,
+  scanLimit: 10,
+  maxRecoveries: 3,
+  tickTimeoutMs: 1000,
+  queueOpTimeoutMs: 100,
+  queueOpRetryDelayMs: 10,
+};
+
+const payload: InvestigationJobPayload = {
+  investigationId: '00000000-0000-4000-8000-000000000091',
+  pickup_longitude: -73.9851,
+  pickup_latitude: 40.7484,
+  dropoff_longitude: -73.9855,
+  dropoff_latitude: 40.7489,
+  pickup_datetime: '2026-11-24T10:00:00.000Z',
+  passenger_count: 1,
+};
+
+function redisConnection() {
+  const url = new URL(process.env.REDIS_URL ?? 'redis://localhost:6379');
+  return {
+    host: url.hostname || 'localhost',
+    port: url.port ? Number.parseInt(url.port, 10) : 6379,
+    password: url.password || undefined,
+  };
+}
+
+describe('InvestigationSweeper (real Postgres + Redis)', () => {
+  let prisma: PrismaClient;
+  let queue: Queue<InvestigationJobPayload, unknown, string>;
+  let sweeper: InvestigationSweeper;
+  const createdIds: string[] = [];
+
+  beforeAll(() => {
+    prisma = new PrismaClient({
+      datasources: { db: { url: getTestDatabaseUrl() } },
+    });
+    queue = new Queue<InvestigationJobPayload, unknown, string>('investigations', {
+      connection: redisConnection(),
+    });
+    sweeper = new InvestigationSweeper(queue, prisma, config);
+  });
+
+  afterEach(async () => {
+    for (const id of createdIds) {
+      const job = await queue.getJob(id);
+      if (job) await job.remove();
+      await prisma.investigation.deleteMany({ where: { id } });
+    }
+    createdIds.length = 0;
+  });
+
+  afterAll(async () => {
+    await queue.close();
+    await prisma.$disconnect();
+  });
+
+  it('re-enqueues a stale PENDING row with no queue job', async () => {
+    const created = await prisma.investigation.create({
+      data: {
+        id: payload.investigationId,
+        idempotency_key: 'sweeper-integration-pending',
+        status: 'PENDING',
+        request_payload: payload as unknown as object,
+      },
+    });
+    createdIds.push(created.id);
+
+    await sweeper.sweep(new Date(Date.now() + 1000));
+
+    const row = await prisma.investigation.findUniqueOrThrow({
+      where: { id: created.id },
+    });
+    expect(row.sweeper_recovery_count).toBe(1);
+    expect(row.status).toBe('PENDING');
+
+    const event = await prisma.investigationEvent.findFirst({
+      where: { investigationId: created.id, eventType: 'SWEEPER_RECOVERY' },
+    });
+    expect(event).not.toBeNull();
+    expect(event?.attempt).toBe(1);
+  });
+
+  it('stamps a stale PROCESSING row with no queue job as FAILED', async () => {
+    const id = '00000000-0000-4000-8000-000000000092';
+    const created = await prisma.investigation.create({
+      data: {
+        id,
+        idempotency_key: 'sweeper-integration-processing',
+        status: 'PROCESSING',
+        request_payload: { ...payload, investigationId: id } as unknown as object,
+        started_at: new Date(Date.now() - 1000),
+      },
+    });
+    createdIds.push(created.id);
+
+    await sweeper.sweep(new Date());
+
+    const row = await prisma.investigation.findUniqueOrThrow({ where: { id } });
+    expect(row.status).toBe('FAILED');
+    expect(row.error_message).toBe('PROCESSING_JOB_MISSING');
+
+    const terminal = await prisma.investigationEvent.findFirst({
+      where: {
+        investigationId: id,
+        eventType: 'SWEEPER_TERMINAL_FAILURE',
+      },
+    });
+    expect(terminal).not.toBeNull();
+  });
+});

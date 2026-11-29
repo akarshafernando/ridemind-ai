@@ -1,12 +1,17 @@
 import 'reflect-metadata';
 import * as dotenv from 'dotenv';
-import { Worker } from 'bullmq';
+import { Queue, Worker } from 'bullmq';
 import Redis from 'ioredis';
 import { InvestigationProcessor } from './processors/investigation.processor';
 import { McpClientService } from './services/mcp-client.service';
 import { MemoryClientService } from './services/memory-client.service';
 import { WorkingMemory } from './memory/working-memory';
 import { QueueEventsListener } from './listeners/queue-events.listener';
+import {
+  InvestigationSweeper,
+  loadSweeperConfig,
+  validateSweeperTiming,
+} from './sweeper/investigation.sweeper';
 import { getPrismaClient } from '@ridemind/database';
 import { InvestigationJobPayload } from '@ridemind/contracts';
 
@@ -25,6 +30,13 @@ function parseRedisConnection(url: string): {
   };
 }
 
+function envInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
 async function bootstrap() {
   const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
   const connection = parseRedisConnection(redisUrl);
@@ -39,22 +51,41 @@ async function bootstrap() {
   });
   const prisma = getPrismaClient();
 
+  // Fail fast on an impossible stall threshold before owning queue state.
+  validateSweeperTiming();
+  const sweeperConfig = loadSweeperConfig();
+  const queue = new Queue<InvestigationJobPayload>('investigations', { connection });
+  const sweeper = new InvestigationSweeper(queue, prisma, sweeperConfig);
+
   // ── Terminal failure listener (Step 4c) ─────────────────────────────────────
   // QueueEventsListener subscribes to the Redis Streams 'failed' event, which
   // fires ONLY after a job reaches its terminal failed state (all retries
   // exhausted OR UnrecoverableError thrown). It then stamps the DB row FAILED.
   const failureListener = new QueueEventsListener(connection, prisma);
 
+  // Startup reconciliation repairs a PENDING/PROCESSING row abandoned by a
+  // previous shutdown before this worker accepts new jobs.
+  if (sweeperConfig.enabled) {
+    await sweeper.sweep();
+  }
+
   // ── BullMQ Worker ────────────────────────────────────────────────────────────
+  // Stalled-job settings are a complementary guard: they move a job whose lock
+  // expired, while the worker-owned sweeper repairs the business row.
   const worker = new Worker<InvestigationJobPayload>(
     'investigations',
     async (job) => processor.process(job),
-    { connection },
+    {
+      connection,
+      stalledInterval: envInt('BULLMQ_STALLED_INTERVAL_MS', 30_000),
+      maxStalledCount: envInt('BULLMQ_MAX_STALLED_COUNT', 1),
+    },
   );
 
   // Worker 'failed' fires on EVERY individual attempt failure (including those
   // that will be retried). Used here only for per-attempt diagnostic logging —
-  // DB state updates are NOT done here (the QueueEventsListener handles that).
+  // DB state updates are NOT done here (the QueueEventsListener and sweeper
+  // own terminal writes).
   worker.on('failed', (job, err) => {
     if (job) {
       console.error(
@@ -66,6 +97,14 @@ async function bootstrap() {
   worker.on('completed', (job) => {
     console.log(`[Worker] Job ${job.id} completed`);
   });
+
+  let sweeperTimer: NodeJS.Timeout | undefined;
+  if (sweeperConfig.enabled) {
+    sweeperTimer = setInterval(() => {
+      void sweeper.sweep();
+    }, sweeperConfig.intervalMs);
+    sweeperTimer.unref();
+  }
 
   console.log('[AgentWorker] Started — listening on investigations queue');
 
@@ -81,13 +120,19 @@ async function bootstrap() {
 
     try {
       await Promise.race([
-        Promise.all([
-          worker.close(),
-          failureListener.close(),
-          mcpClient.close(),
-          memoryClient.close(),
-          workingRedis.quit(),
-        ]),
+        (async () => {
+          // 1. Stop the sweeper before new work is accepted.
+          if (sweeperTimer) clearInterval(sweeperTimer);
+          // 2. Stop the worker and drain an active job.
+          await worker.close();
+          // 3. Close the terminal-event listener, then the queue client.
+          await failureListener.close();
+          await queue.close();
+          // 4. Close MCP clients and Redis-backed memory.
+          await mcpClient.close();
+          await memoryClient.close();
+          await workingRedis.quit();
+        })(),
         timeout,
       ]);
     } catch (err) {

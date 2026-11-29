@@ -38,7 +38,10 @@ jest.mock('bullmq', () => {
 function makeMockPrisma() {
   return {
     investigation: {
-      update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    investigationEvent: {
+      create: jest.fn().mockResolvedValue({}),
     },
   };
 }
@@ -85,9 +88,12 @@ describe('QueueEventsListener', () => {
     // Allow the async handler to settle
     await new Promise((r) => setImmediate(r));
 
-    expect(mockPrisma.investigation.update).toHaveBeenCalledTimes(1);
-    expect(mockPrisma.investigation.update).toHaveBeenCalledWith({
-      where: { id: 'inv-uuid-terminal' },
+    expect(mockPrisma.investigation.updateMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.investigation.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'inv-uuid-terminal',
+        status: { in: ['PENDING', 'PROCESSING'] },
+      },
       data: {
         status: 'FAILED',
         error_message: 'ML service connection timeout after 3 attempts',
@@ -105,7 +111,7 @@ describe('QueueEventsListener', () => {
     internalQe.emit('failed', { jobId: 'inv-abc', failedReason: reason });
     await new Promise((r) => setImmediate(r));
 
-    const updateCall = mockPrisma.investigation.update.mock.calls[0][0];
+    const updateCall = mockPrisma.investigation.updateMany.mock.calls[0][0];
     expect(updateCall.data.error_message).toBe(reason);
 
     await listener.close();
@@ -120,8 +126,10 @@ describe('QueueEventsListener', () => {
     });
     await new Promise((r) => setImmediate(r));
 
-    expect(mockPrisma.investigation.update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'specific-inv-id-999' } }),
+    expect(mockPrisma.investigation.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'specific-inv-id-999' }),
+      }),
     );
 
     await listener.close();
@@ -147,7 +155,7 @@ describe('QueueEventsListener', () => {
 
     await new Promise((r) => setImmediate(r));
 
-    expect(mockPrisma.investigation.update).not.toHaveBeenCalled();
+    expect(mockPrisma.investigation.updateMany).not.toHaveBeenCalled();
 
     await listener.close();
   });
@@ -164,7 +172,7 @@ describe('QueueEventsListener', () => {
     await new Promise((r) => setImmediate(r));
 
     // DB updated exactly once — not 3 times (once per attempt)
-    expect(mockPrisma.investigation.update).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.investigation.updateMany).toHaveBeenCalledTimes(1);
 
     await listener.close();
   });
@@ -172,7 +180,7 @@ describe('QueueEventsListener', () => {
   // ── 3. Fault tolerance ──────────────────────────────────────────────────────
 
   it('does not throw if the DB update itself fails — listener loop continues', async () => {
-    mockPrisma.investigation.update.mockRejectedValueOnce(
+    mockPrisma.investigation.updateMany.mockRejectedValueOnce(
       new Error('DB connection lost'),
     );
 
@@ -189,7 +197,7 @@ describe('QueueEventsListener', () => {
     await new Promise((r) => setImmediate(r));
 
     // DB update was attempted once despite throwing
-    expect(mockPrisma.investigation.update).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.investigation.updateMany).toHaveBeenCalledTimes(1);
 
     // A second event must still be handled (listener loop not broken)
     internalQe.emit('failed', {
@@ -198,7 +206,7 @@ describe('QueueEventsListener', () => {
     });
     await new Promise((r) => setImmediate(r));
 
-    expect(mockPrisma.investigation.update).toHaveBeenCalledTimes(2);
+    expect(mockPrisma.investigation.updateMany).toHaveBeenCalledTimes(2);
 
     await listener.close();
   });
@@ -213,9 +221,9 @@ describe('QueueEventsListener', () => {
 
     await new Promise((r) => setImmediate(r));
 
-    expect(mockPrisma.investigation.update).toHaveBeenCalledTimes(2);
+    expect(mockPrisma.investigation.updateMany).toHaveBeenCalledTimes(2);
 
-    const calls = mockPrisma.investigation.update.mock.calls;
+    const calls = mockPrisma.investigation.updateMany.mock.calls;
     expect(calls[0][0]).toMatchObject({
       where: { id: 'job-A' },
       data: { status: 'FAILED', error_message: 'reason A' },

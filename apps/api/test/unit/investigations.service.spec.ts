@@ -15,6 +15,9 @@ describe('InvestigationsService (Unit)', () => {
         create: jest.fn(),
         update: jest.fn(),
       },
+      investigationEvent: {
+        create: jest.fn().mockResolvedValue({}),
+      },
     };
     mockQueue = {
       add: jest.fn().mockResolvedValue({ id: 'job-1' }),
@@ -122,7 +125,7 @@ describe('InvestigationsService (Unit)', () => {
     ).rejects.toThrow(UnprocessableEntityException);
   });
 
-  it('marks record FAILED when Redis enqueue throws', async () => {
+  it('keeps the row PENDING and returns a pollable ID when Redis enqueue throws', async () => {
     const created = {
       id: 'uuid-err',
       status: 'PENDING',
@@ -131,17 +134,32 @@ describe('InvestigationsService (Unit)', () => {
     mockPrisma.investigation.create.mockResolvedValue(created);
     mockQueue.add.mockRejectedValue(new Error('Redis connection down'));
 
-    await expect(service.createInvestigation(sampleDto)).rejects.toThrow(
-      'Failed to enqueue background job',
-    );
+    const result = await service.createInvestigation(sampleDto);
 
-    expect(mockPrisma.investigation.update).toHaveBeenCalledWith({
-      where: { id: 'uuid-err' },
-      data: {
-        status: 'FAILED',
-        error_message: 'Failed to enqueue background job',
-      },
+    expect(result.statusCode).toBe(202);
+    expect(result.data).toEqual({
+      investigationId: 'uuid-err',
+      status: 'PENDING',
+      statusUrl: '/api/v1/investigations/uuid-err',
+      createdAt: created.created_at.toISOString(),
     });
+    expect(mockPrisma.investigation.update).not.toHaveBeenCalled();
+    expect(mockPrisma.investigationEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        investigationId: 'uuid-err',
+        eventType: 'API_ENQUEUE_FAILED',
+        state: 'PENDING',
+        details: { reason: 'Redis connection down' },
+      }),
+    });
+  });
+
+  it('reports a database create failure with DATABASE_CREATE_FAILED', async () => {
+    mockPrisma.investigation.create.mockRejectedValue(new Error('DB down'));
+
+    await expect(service.createInvestigation(sampleDto)).rejects.toThrow(
+      'DATABASE_CREATE_FAILED',
+    );
   });
 
   it('getInvestigationById returns not found when id does not exist', async () => {

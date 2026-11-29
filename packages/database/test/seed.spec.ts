@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Pool } from 'pg';
 import { seedTrips } from '../src/seed';
-import { assertSafeTestDatabase, createPgPool } from '../src/index';
+import {
+  assertSafeDestructiveTestDatabase,
+  createTestPgPool,
+} from '../src/test-db';
 
 function loadRepoEnv(): void {
   const envPath = path.resolve(__dirname, '../../../.env');
@@ -34,16 +37,16 @@ describe('Database Seeding Integration', () => {
   const testCsvPath = path.resolve(__dirname, 'fixtures/test_sample_100.csv');
 
   beforeAll(async () => {
-    pool = createPgPool();
+    pool = createTestPgPool();
     try {
       await pool.query('SELECT 1');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       throw new Error(
-        `Postgres is not reachable during database tests (${message}). Start Postgres and ensure DATABASE_URL is configured.`,
+        `Postgres is not reachable during database tests (${message}). Start Postgres, run pnpm db:test:prepare and ensure TEST_DATABASE_URL is configured.`,
       );
     }
-    await assertSafeTestDatabase(pool);
+    await assertSafeDestructiveTestDatabase(pool);
   });
 
   afterAll(async () => {

@@ -68,9 +68,12 @@ model Investigation {
   error_message    String?
   started_at       DateTime?
   completed_at     DateTime?
+  sweeper_recovery_count Int             @default(0)
   created_at       DateTime            @default(now())
   updated_at       DateTime            @default(now()) @updatedAt
 
+  @@index([status, created_at], map: "investigations_status_created_at_idx")
+  @@index([status, started_at], map: "investigations_status_started_at_idx")
   @@map("investigations")
 }
 

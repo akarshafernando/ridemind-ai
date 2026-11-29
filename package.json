@@ -11,6 +11,7 @@
     "generate:contracts": "pnpm --filter @ridemind/contracts generate:contracts",
     "db:migrate": "pnpm --filter @ridemind/database prisma migrate deploy",
     "db:seed": "pnpm --filter @ridemind/database db:seed",
+    "db:test:prepare": "pnpm --filter @ridemind/database db:test:prepare",
     "demo:up": "docker compose --profile demo up -d --build",
     "demo:down": "docker compose --profile demo down",
     "demo:logs": "docker compose --profile demo logs -f"

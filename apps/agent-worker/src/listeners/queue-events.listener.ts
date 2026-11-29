@@ -1,5 +1,6 @@
 import { QueueEvents } from 'bullmq';
 import { PrismaClient } from '@ridemind/database';
+import { stampTerminalFailure } from '../common/terminal-status';
 
 export interface RedisConnection {
   host: string;
@@ -53,20 +54,25 @@ export class QueueEventsListener {
       console.error(
         `[QueueEventsListener] Job ${jobId} reached terminal FAILED state: ${failedReason}`,
       );
+      if (!jobId) {
+        console.error('[QueueEventsListener] Missing jobId; no DB row to stamp');
+        return;
+      }
       try {
-        await this.prisma.investigation.update({
-          where: { id: jobId },
-          data: {
-            status: 'FAILED',
-            error_message: failedReason,
-            completed_at: new Date(),
-          },
+        const stamped = await stampTerminalFailure(this.prisma, jobId, {
+          reason: failedReason || 'UNSPECIFIED_JOB_FAILURE',
+          source: 'queue-events',
         });
-        console.log(
-          `[QueueEventsListener] DB record ${jobId} stamped FAILED`,
-        );
+        if (stamped) {
+          console.log(`[QueueEventsListener] DB record ${jobId} stamped FAILED`);
+        } else {
+          console.warn(
+            `[QueueEventsListener] DB record ${jobId} was terminal before the failure event`,
+          );
+        }
       } catch (err: unknown) {
-        // Log but don't rethrow — listener must keep running.
+        // Log but don't rethrow — listener must keep running. The sweeper
+        // repairs a row whose terminal write was missed.
         console.error(
           `[QueueEventsListener] DB update failed for job ${jobId}: ${String(err)}`,
         );

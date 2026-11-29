@@ -9,7 +9,10 @@ import {
 } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import { getPrismaClient, Investigation, PrismaClient } from '@ridemind/database';
-import { InvestigationJobPayload } from '@ridemind/contracts';
+import {
+  InvestigationJobPayload,
+  getInvestigationQueueOptions,
+} from '@ridemind/contracts';
 import { CreateInvestigationDto } from './dto/create-investigation.dto';
 import { hashPayload } from '../common/utils/hash';
 
@@ -42,23 +45,13 @@ export class InvestigationsService implements OnModuleDestroy {
     const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
     const parsedRedisUrl = new URL(redisUrl);
 
-    const backoffDelayMs = process.env.BULLMQ_BACKOFF_DELAY_MS
-      ? parseInt(process.env.BULLMQ_BACKOFF_DELAY_MS, 10)
-      : 1000;
-
     this.queue = new Queue<InvestigationJobPayload>('investigations', {
       connection: {
         host: parsedRedisUrl.hostname || 'localhost',
         port: parsedRedisUrl.port ? parseInt(parsedRedisUrl.port, 10) : 6379,
         password: parsedRedisUrl.password || undefined,
       },
-      defaultJobOptions: {
-        attempts: 3,
-        backoff: {
-          type: 'exponential',
-          delay: backoffDelayMs,
-        },
-      },
+      defaultJobOptions: getInvestigationQueueOptions(),
     });
   }
 
@@ -124,8 +117,8 @@ export class InvestigationsService implements OnModuleDestroy {
           return this.handleExistingIdempotentRecord(reRead, incomingHash);
         }
       }
-      this.logger.error(`Failed to create investigation in DB: ${String(err)}`);
-      throw new InternalServerErrorException('Failed to create investigation record');
+      this.logger.error(`DATABASE_CREATE_FAILED: ${String(err)}`);
+      throw new InternalServerErrorException('DATABASE_CREATE_FAILED');
     }
 
     this.logger.log(`Created investigation ${investigation.id} [traceId: ${investigation.id}]`);
@@ -146,20 +139,28 @@ export class InvestigationsService implements OnModuleDestroy {
         jobId: investigation.id,
       });
     } catch (queueErr) {
+      // Leave the row PENDING and return a pollable ID. The worker sweeper
+      // re-enqueues it after SWEEPER_PENDING_AFTER_MS.
+      const reason =
+        queueErr instanceof Error ? queueErr.message : String(queueErr);
       this.logger.error(
-        `Failed to enqueue BullMQ job for investigation ${investigation.id}: ${String(queueErr)}`,
+        `API_ENQUEUE_FAILED for investigation ${investigation.id}: ${reason}`,
       );
-
-      // Update DB record to FAILED
-      await this.prisma.investigation.update({
-        where: { id: investigation.id },
-        data: {
-          status: 'FAILED',
-          error_message: 'Failed to enqueue background job',
-        },
-      });
-
-      throw new InternalServerErrorException('Failed to enqueue background job');
+      try {
+        await this.prisma.investigationEvent.create({
+          data: {
+            investigationId: investigation.id,
+            eventType: 'API_ENQUEUE_FAILED',
+            state: 'PENDING',
+            attempt: 1,
+            details: { reason } as object,
+          },
+        });
+      } catch (eventErr) {
+        this.logger.warn(
+          `Failed to persist API_ENQUEUE_FAILED event for ${investigation.id}: ${String(eventErr)}`,
+        );
+      }
     }
 
     return {
