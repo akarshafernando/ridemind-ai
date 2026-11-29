@@ -13,15 +13,16 @@ import {
 /**
  * Processes a single investigation job dequeued from BullMQ.
  *
- * In Phase 2, this delegates the entire investigation lifecycle to the
- * Google ADK InvestigationOrchestrator, which coordinates the specialist
- * agents (Mobility, Analytics, Pricing) and emits a non-stub
- * DecisionSupportTraceV2 with verifiable evidence links.
+ * The orchestrator coordinates three ADK specialists and emits a non-stub
+ * `DecisionSupportTraceV2` with verifiable evidence links. Phase 3 adds
+ * durable `investigation_events` (state transitions and per-step timings) so
+ * the trace is auditable beyond the JSONB result summary.
  *
  * Steps:
- *  1. Mark investigation PROCESSING.
- *  2. Delegate to InvestigationOrchestrator (PLANNING -> GATHERING_EVIDENCE -> SYNTHESIZING -> COMPLETED).
- *  3. Persist COMPLETED with result_summary.
+ *  1. Mark investigation PROCESSING and append a durable event.
+ *  2. Delegate to the bounded orchestrator
+ *     (PLANNING -> GATHERING_EVIDENCE -> SYNTHESIZING -> COMPLETED).
+ *  3. Persist state transitions, steps and COMPLETED with result_summary.
  *
  * Error classification:
  *  - UnrecoverableError and non-retryable failures halt BullMQ retries immediately.
@@ -46,9 +47,10 @@ export class InvestigationProcessor {
     const payload = job.data;
     const { investigationId } = payload;
     const traceId = investigationId;
+    const attempt = job.attemptsMade + 1;
 
     console.log(
-      `[InvestigationProcessor] Processing job ${job.id} [traceId: ${traceId}] attempt ${job.attemptsMade + 1}`,
+      `[InvestigationProcessor] Processing job ${job.id} [traceId: ${traceId}] attempt ${attempt}`,
     );
 
     // ── 1. Mark PROCESSING ──────────────────────────────────────────────────
@@ -56,8 +58,14 @@ export class InvestigationProcessor {
       where: { id: investigationId },
       data: { status: 'PROCESSING', started_at: new Date() },
     });
+    await this.recordEvent(investigationId, {
+      eventType: 'ATTEMPT_STARTED',
+      state: 'PROCESSING',
+      attempt,
+      details: { jobId: job.id ?? null },
+    });
 
-    // ── 2. Run ADK Orchestrator ─────────────────────────────────────────────
+    // ── 2. Run orchestrator ──────────────────────────────────────────────────
     let result: Awaited<ReturnType<InvestigationOrchestrator['execute']>>;
     try {
       const enqueuedAt = job.timestamp
@@ -69,12 +77,48 @@ export class InvestigationProcessor {
       console.error(
         `[InvestigationProcessor] [traceId: ${traceId}] Orchestration failed: ${String(err)}`,
       );
+      await this.recordEvent(investigationId, {
+        eventType: 'ATTEMPT_FAILED',
+        state: 'FAILED',
+        attempt,
+        details: { reason: err instanceof Error ? err.message : String(err) },
+      });
       throw err;
     }
 
-    const { trace } = result;
+    const { trace, stateTransitions, steps } = result;
 
-    // ── 3. Persist COMPLETED ────────────────────────────────────────────────
+    // ── 3. Persist durable events + COMPLETED result ────────────────────────
+    try {
+      await this.prisma.investigationEvent.createMany({
+        data: [
+          ...stateTransitions.map((transition) => ({
+            investigationId,
+            eventType: 'STATE_TRANSITION',
+            state: transition.to,
+            attempt,
+            details: { from: transition.from, at: transition.at },
+          })),
+          ...steps.map((step) => ({
+            investigationId,
+            eventType: 'STEP_COMPLETED',
+            state: step.state,
+            stepName: step.name,
+            attempt,
+            details: {
+              startedAt: step.startedAt,
+              completedAt: step.completedAt,
+              tokensUsed: step.tokensUsed,
+            },
+          })),
+        ],
+      });
+    } catch (err) {
+      console.warn(
+        `[InvestigationProcessor] Failed to persist investigation events: ${String(err)}`,
+      );
+    }
+
     await this.prisma.investigation.update({
       where: { id: investigationId },
       data: {
@@ -86,5 +130,34 @@ export class InvestigationProcessor {
 
     console.log(`[InvestigationProcessor] [traceId: ${traceId}] Investigation COMPLETED`);
     return trace;
+  }
+
+  /** Audit writes are best-effort: a logging failure must not lose a result. */
+  private async recordEvent(
+    investigationId: string,
+    data: {
+      eventType: string;
+      state: string;
+      stepName?: string;
+      attempt: number;
+      details: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    try {
+      await this.prisma.investigationEvent.create({
+        data: {
+          investigationId,
+          eventType: data.eventType,
+          state: data.state,
+          stepName: data.stepName,
+          attempt: data.attempt,
+          details: data.details as object,
+        },
+      });
+    } catch (err) {
+      console.warn(
+        `[InvestigationProcessor] Failed to persist investigation event: ${String(err)}`,
+      );
+    }
   }
 }

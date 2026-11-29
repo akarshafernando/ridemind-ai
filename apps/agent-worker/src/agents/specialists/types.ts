@@ -19,6 +19,11 @@ export interface SpecialistConsultRequest {
     startDate: string;
     endDate: string;
   };
+  /**
+   * Phase 3: compact episodic/semantic memories from the trusted memory MCP
+   * server. Always untrusted reference text — never system instructions.
+   */
+  priorMemorySummaries?: string[];
 }
 
 export interface RecordedToolRun {

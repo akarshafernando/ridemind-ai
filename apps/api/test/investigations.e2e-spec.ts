@@ -353,7 +353,8 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
       expect(trace.orchestration).toEqual(
         expect.objectContaining({
           agentModel: 'mock-deterministic-v1',
-          totalSteps: 5,
+          // planning + memory recall + 3 specialists + synthesis
+          totalSteps: 6,
           totalTokensUsed: expect.any(Number),
           specialistFindings: expect.any(Array),
         }),
@@ -410,6 +411,25 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + ML 
       // At least one specialist reached a real conclusion, proving seeded data
       // reached the tools rather than an empty cohort.
       expect(findings.some((finding) => finding.verdict !== 'INCONCLUSIVE')).toBe(true);
+
+      // Phase 3: durable state transitions and step timings were persisted.
+      const auditPool = createPgPool();
+      try {
+        const { rows } = await auditPool.query<{ event_types: string[] }>(
+          `SELECT ARRAY_AGG(DISTINCT event_type) AS event_types
+           FROM investigation_events WHERE investigation_id = $1::uuid`,
+          [happyInvestigationId],
+        );
+        expect(rows[0]?.event_types ?? []).toEqual(
+          expect.arrayContaining([
+            'ATTEMPT_STARTED',
+            'STATE_TRANSITION',
+            'STEP_COMPLETED',
+          ]),
+        );
+      } finally {
+        await auditPool.end();
+      }
     });
 
     it('replays identical Idempotency-Key and body -> returns 200 OK with existing COMPLETED record', async () => {

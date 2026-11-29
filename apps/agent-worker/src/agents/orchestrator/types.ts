@@ -76,6 +76,46 @@ export interface InvestigationOrchestratorOptions {
   now?: () => Date;
   /** Model identifier recorded in `orchestration.agentModel`. */
   agentModel?: string;
+  /** Phase 3 memory MCP client. Retrieval and candidate writes are best-effort. */
+  memory?: {
+    searchMemory(args: {
+      traceId?: string;
+      query: string;
+      memoryTypes?: Array<'episodic' | 'semantic' | 'procedural'>;
+      limit?: number;
+      minSimilarity?: number;
+    }): Promise<{ memories: Array<{ title: string; content: string; sourceRef: string | null }> }>;
+    saveCandidate(args: {
+      traceId?: string;
+      memoryType: 'episodic' | 'semantic' | 'procedural';
+      title: string;
+      content: string;
+      metadata?: Record<string, unknown>;
+      sourceRef?: string;
+    }): Promise<unknown>;
+  };
+  /** Phase 3 Redis working-memory recorder. Failures are logged and ignored. */
+  workingMemory?: {
+    init(investigationId: string, runId: string, plan?: Record<string, unknown>): Promise<void>;
+    recordStep(
+      investigationId: string,
+      runId: string,
+      stepName: string,
+      tokensUsed: number,
+    ): Promise<void>;
+    recordToolNote(
+      investigationId: string,
+      runId: string,
+      tool: string,
+      summary: string,
+    ): Promise<void>;
+    finish(
+      investigationId: string,
+      runId: string,
+      status: 'COMPLETED' | 'FAILED',
+      summary?: string,
+    ): Promise<void>;
+  };
 }
 
 export interface OrchestrationResult {

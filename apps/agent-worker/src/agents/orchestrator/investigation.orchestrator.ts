@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { UnrecoverableError } from 'bullmq';
 import {
   AgentHypothesis,
@@ -160,6 +161,8 @@ export class InvestigationOrchestrator {
   private readonly analysisWindowDays: number;
   private readonly now: () => Date;
   private readonly agentModel: string;
+  private readonly memory: InvestigationOrchestratorOptions['memory'];
+  private readonly workingMemory: InvestigationOrchestratorOptions['workingMemory'];
 
   constructor(
     mcpClient: Pick<McpClientService, 'callTool'>,
@@ -191,6 +194,17 @@ export class InvestigationOrchestrator {
     );
     this.now = options.now ?? (() => new Date());
     this.agentModel = options.agentModel ?? resolveAgentModel();
+    this.memory = options.memory;
+    this.workingMemory = options.workingMemory;
+  }
+
+  /** Operational memory must never turn an investigation into a failure. */
+  private async bestEffort(label: string, action: () => Promise<void>): Promise<void> {
+    try {
+      await action();
+    } catch (err) {
+      console.warn(`[InvestigationOrchestrator] ${label} failed: ${errorMessage(err)}`);
+    }
   }
 
   async execute(
@@ -202,7 +216,14 @@ export class InvestigationOrchestrator {
     const failures: SpecialistFailure[] = [];
     const startedAt = this.now();
     const enqueuedAt = options.enqueuedAt ?? startedAt.toISOString();
+    const runId = randomUUID();
     let totalTokensUsed = 0;
+
+    await this.bestEffort('working-memory init', () =>
+      this.workingMemory
+        ? this.workingMemory.init(payload.investigationId, runId)
+        : Promise.resolve(),
+    );
 
     const run = async (): Promise<{
       plan: InvestigationPlan;
@@ -214,6 +235,44 @@ export class InvestigationOrchestrator {
         value: this.buildPlan(payload),
         tokensUsed: 0,
       }));
+
+      // Phase 3: recall scoped memories before tool use. Retrieved text is
+      // untrusted evidence and is bounded before it reaches any specialist.
+      const priorMemories = await this.runStep('memory_recall', 'PLANNING', steps, async () => {
+        if (!this.memory) return { value: [] as string[], tokensUsed: 0 };
+        try {
+          const result = await this.memory.searchMemory({
+            traceId: payload.investigationId,
+            query:
+              `taxi fare anomaly pickup ${payload.pickup_latitude},${payload.pickup_longitude} ` +
+              `at ${payload.pickup_datetime}`,
+            limit: 3,
+            minSimilarity: 0.15,
+          });
+          return {
+            value: result.memories
+              .slice(0, 3)
+              .map((memory) => `${memory.title}: ${memory.content}`.slice(0, 400)),
+            tokensUsed: 0,
+          };
+        } catch (err) {
+          console.warn(
+            `[InvestigationOrchestrator] memory recall failed: ${errorMessage(err)}`,
+          );
+          return { value: [] as string[], tokensUsed: 0 };
+        }
+      });
+      plan.request.priorMemorySummaries = priorMemories;
+
+      await this.bestEffort('working-memory plan', () =>
+        this.workingMemory
+          ? this.workingMemory.init(payload.investigationId, runId, {
+              analysisWindow: plan.analysisWindow,
+              comparisonWindow: plan.comparisonWindow,
+              priorMemories: priorMemories.length,
+            })
+          : Promise.resolve(),
+      );
 
       machine.transition('GATHERING_EVIDENCE');
       const results = await this.gatherEvidence(
@@ -229,6 +288,7 @@ export class InvestigationOrchestrator {
             );
           }
         },
+        { investigationId: payload.investigationId, runId },
       );
 
       if (results.length === 0) {
@@ -275,6 +335,39 @@ export class InvestigationOrchestrator {
       });
       machine.transition('COMPLETED');
 
+      await this.bestEffort('working-memory finish', () =>
+        this.workingMemory
+          ? this.workingMemory.finish(
+              payload.investigationId,
+              runId,
+              'COMPLETED',
+              completed.hypothesis.claim,
+            )
+          : Promise.resolve(),
+      );
+
+      // Phase 3 episodic candidate: curated separately before it becomes searchable.
+      await this.bestEffort('episodic memory candidate', async () => {
+        if (!this.memory) return;
+        await this.memory.saveCandidate({
+          traceId: payload.investigationId,
+          memoryType: 'episodic',
+          title: `Fare investigation ${payload.investigationId}`,
+          content:
+            `${completed.hypothesis.claim} ${completed.hypothesis.reasoning} ` +
+            `Specialists: ${completed.findings
+              .map((finding) => `${finding.specialist}=${finding.verdict}`)
+              .join(', ')}.`,
+          metadata: {
+            modelVersion: trace.modelInference.modelVersion,
+            datasetVersion: 'synthetic_25k.csv',
+            totalTokensUsed,
+            specialistCount: completed.findings.length,
+          },
+          sourceRef: payload.investigationId,
+        });
+      });
+
       return {
         trace,
         stateTransitions: [...machine.getTransitions()],
@@ -285,6 +378,16 @@ export class InvestigationOrchestrator {
       if (!machine.isTerminal) {
         machine.transition('FAILED');
       }
+      await this.bestEffort('working-memory failure', () =>
+        this.workingMemory
+          ? this.workingMemory.finish(
+              payload.investigationId,
+              runId,
+              'FAILED',
+              errorMessage(err),
+            )
+          : Promise.resolve(),
+      );
       throw err;
     }
   }
@@ -332,6 +435,7 @@ export class InvestigationOrchestrator {
     failures: SpecialistFailure[],
     steps: OrchestrationStep[],
     onTokens: (tokens: number) => void,
+    workingContext: { investigationId: string; runId: string },
   ): Promise<SpecialistRunResult[]> {
     if (steps.length + this.specialists.length > this.maxSteps) {
       throw new AgentBudgetExceededError(
@@ -354,7 +458,8 @@ export class InvestigationOrchestrator {
     const results: SpecialistRunResult[] = [];
     let retryableError: unknown;
 
-    settled.forEach((outcome, index) => {
+    for (let index = 0; index < settled.length; index += 1) {
+      const outcome = settled[index];
       const specialist = this.specialists[index];
       const step = stepRecords[index];
 
@@ -362,7 +467,18 @@ export class InvestigationOrchestrator {
         this.completeStep(step, outcome.value.tokensUsed);
         results.push(outcome.value);
         onTokens(outcome.value.tokensUsed);
-        return;
+        await this.bestEffort('working-memory tool notes', async () => {
+          if (!this.workingMemory) return;
+          for (const run of outcome.value.toolRuns.slice(-8)) {
+            await this.workingMemory.recordToolNote(
+              workingContext.investigationId,
+              workingContext.runId,
+              `${specialist.role}:${run.toolName}`,
+              `${JSON.stringify(run.args).slice(0, 200)} -> ${JSON.stringify(run.response).slice(0, 300)}`,
+            );
+          }
+        });
+        continue;
       }
 
       this.completeStep(step, 0);
@@ -374,7 +490,7 @@ export class InvestigationOrchestrator {
       } else if (retryableError === undefined) {
         retryableError = outcome.reason;
       }
-    });
+    }
 
     if (retryableError !== undefined) {
       throw retryableError;
@@ -387,11 +503,11 @@ export class InvestigationOrchestrator {
     name: string,
     state: InvestigationState,
     steps: OrchestrationStep[],
-    fn: () => { value: T; tokensUsed: number },
+    fn: () => { value: T; tokensUsed: number } | Promise<{ value: T; tokensUsed: number }>,
   ): Promise<T> {
     const step = this.startStep(name, state, steps);
     try {
-      const result = fn();
+      const result = await fn();
       this.completeStep(step, result.tokensUsed);
       return result.value;
     } catch (err) {

@@ -1,8 +1,11 @@
 import 'reflect-metadata';
 import * as dotenv from 'dotenv';
 import { Worker } from 'bullmq';
+import Redis from 'ioredis';
 import { InvestigationProcessor } from './processors/investigation.processor';
 import { McpClientService } from './services/mcp-client.service';
+import { MemoryClientService } from './services/memory-client.service';
+import { WorkingMemory } from './memory/working-memory';
 import { QueueEventsListener } from './listeners/queue-events.listener';
 import { getPrismaClient } from '@ridemind/database';
 import { InvestigationJobPayload } from '@ridemind/contracts';
@@ -27,7 +30,13 @@ async function bootstrap() {
   const connection = parseRedisConnection(redisUrl);
 
   const mcpClient = new McpClientService();
-  const processor = new InvestigationProcessor(mcpClient);
+  const memoryClient = new MemoryClientService();
+  const workingRedis = new Redis(connection);
+  const workingMemory = new WorkingMemory(workingRedis);
+  const processor = new InvestigationProcessor(mcpClient, {
+    memory: memoryClient,
+    workingMemory,
+  });
   const prisma = getPrismaClient();
 
   // ── Terminal failure listener (Step 4c) ─────────────────────────────────────
@@ -76,6 +85,8 @@ async function bootstrap() {
           worker.close(),
           failureListener.close(),
           mcpClient.close(),
+          memoryClient.close(),
+          workingRedis.quit(),
         ]),
         timeout,
       ]);

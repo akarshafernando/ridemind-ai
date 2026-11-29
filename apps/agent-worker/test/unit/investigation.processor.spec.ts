@@ -32,6 +32,8 @@ function makeJob(overrides: Record<string, unknown> = {}) {
 describe('InvestigationProcessor', () => {
   let mockMcpClient: jest.Mocked<McpClientService>;
   let mockPrismaUpdate: jest.Mock;
+  let mockEventCreate: jest.Mock;
+  let mockEventCreateMany: jest.Mock;
 
   const createSpecialist = (
     role: 'mobility' | 'market_analytics' | 'pricing',
@@ -86,8 +88,11 @@ describe('InvestigationProcessor', () => {
 
   beforeEach(() => {
     mockPrismaUpdate = jest.fn().mockResolvedValue({});
+    mockEventCreate = jest.fn().mockResolvedValue({});
+    mockEventCreateMany = jest.fn().mockResolvedValue({ count: 0 });
     (getPrismaClient as jest.Mock).mockReturnValue({
       investigation: { update: mockPrismaUpdate },
+      investigationEvent: { create: mockEventCreate, createMany: mockEventCreateMany },
     });
 
     mockMcpClient = {
@@ -133,6 +138,17 @@ describe('InvestigationProcessor', () => {
     expect(trace.modelInference.modelVersion).toBe('v0.1.0-stub');
     expect(trace.modelInference.baseFare).toBe(18.5);
     expect(trace.orchestration?.specialistFindings).toHaveLength(3);
+
+    // Phase 3: durable events for the attempt, state transitions and steps.
+    expect(mockEventCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ eventType: 'ATTEMPT_STARTED' }) }),
+    );
+    const persisted = mockEventCreateMany.mock.calls[0][0].data as Array<{
+      eventType: string;
+      state: string;
+    }>;
+    expect(persisted.some((event) => event.eventType === 'STATE_TRANSITION')).toBe(true);
+    expect(persisted.some((event) => event.eventType === 'STEP_COMPLETED')).toBe(true);
   });
 
   it('rethrows retryable MCP / specialist errors so BullMQ will retry', async () => {
