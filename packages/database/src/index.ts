@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import { Pool, PoolConfig } from 'pg';
 
 export * from '@prisma/client';
+export * from './memory';
 
 export interface DatabaseConfig {
   connectionString?: string;

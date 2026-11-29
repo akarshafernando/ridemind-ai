@@ -16,6 +16,34 @@ enum InvestigationStatus {
   FAILED
 }
 
+enum MemoryType {
+  episodic
+  semantic
+  procedural
+}
+
+enum MemoryScopeType {
+  global
+  tenant
+  user
+  project
+  agent
+}
+
+enum MemoryStatus {
+  candidate
+  active
+  superseded
+  expired
+  deleted
+}
+
+enum ProcedureStatus {
+  draft
+  approved
+  retired
+}
+
 model Trip {
   id               String                                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   pickup_datetime  DateTime
@@ -31,7 +59,7 @@ model Trip {
 }
 
 model Investigation {
-  id               String              @id @default(uuid()) @db.Uuid
+  id               String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   idempotency_key  String?             @unique
   request_hash     String?
   status           InvestigationStatus @default(PENDING)
@@ -41,7 +69,90 @@ model Investigation {
   started_at       DateTime?
   completed_at     DateTime?
   created_at       DateTime            @default(now())
-  updated_at       DateTime            @updatedAt
+  updated_at       DateTime            @default(now()) @updatedAt
 
   @@map("investigations")
+}
+
+model MemoryItem {
+  id         String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  memoryType MemoryType      @map("memory_type")
+  scopeType  MemoryScopeType @default(global) @map("scope_type")
+  scopeId    String          @default("") @map("scope_id")
+  title      String
+  content    String
+  metadata   Json            @default("{}")
+  // Prisma has no pgvector scalar; writes and vector search use raw SQL.
+  embedding  Unsupported("vector(32)")?
+  status     MemoryStatus    @default(candidate)
+  sourceRef  String?         @map("source_ref")
+  version    Int             @default(1)
+  validFrom  DateTime?       @map("valid_from") @db.Timestamptz(6)
+  validUntil DateTime?       @map("valid_until") @db.Timestamptz(6)
+  createdAt  DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime        @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@index([scopeType, scopeId, memoryType, status])
+  @@index([sourceRef])
+  @@index([status, createdAt])
+  @@map("memory_items")
+}
+
+model MemoryLink {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fromMemoryId String   @map("from_memory_id") @db.Uuid
+  toMemoryId   String   @map("to_memory_id") @db.Uuid
+  linkType     String   @map("link_type")
+  metadata     Json     @default("{}")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([fromMemoryId])
+  @@index([toMemoryId])
+  @@map("memory_links")
+}
+
+model Procedure {
+  id           String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  procedureId  String          @map("procedure_id")
+  version      Int
+  status       ProcedureStatus @default(draft)
+  content      Json
+  allowedTools String[]        @map("allowed_tools")
+  createdAt    DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  approvedAt   DateTime?       @map("approved_at") @db.Timestamptz(6)
+
+  @@unique([procedureId, version])
+  @@map("procedures")
+}
+
+model InvestigationEvent {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  investigationId String   @map("investigation_id") @db.Uuid
+  eventType       String   @map("event_type")
+  state           String
+  stepName        String?  @map("step_name")
+  attempt         Int      @default(1)
+  details         Json     @default("{}")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([investigationId, createdAt])
+  @@index([state, createdAt])
+  @@map("investigation_events")
+}
+
+model ModelVersion {
+  id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  modelName             String   @map("model_name")
+  version               String
+  status                String   @default("candidate")
+  artifactPath          String   @map("artifact_path")
+  artifactSha256        String   @map("artifact_sha256")
+  datasetVersion        String   @map("dataset_version")
+  featureSchemaVersion  String   @map("feature_schema_version")
+  metrics               Json     @default("{}")
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  activatedAt           DateTime? @map("activated_at") @db.Timestamptz(6)
+
+  @@unique([modelName, version])
+  @@map("model_versions")
 }
