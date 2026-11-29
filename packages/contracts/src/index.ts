@@ -6,3 +6,4 @@ export * from './mcp/common';
 export * from './mcp/fare';
 export * from './mcp/analytics';
 export * from './mcp/mobility';
+export * from './mcp/memory';

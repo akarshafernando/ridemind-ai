@@ -114,6 +114,29 @@ services:
       timeout: 5s
       retries: 5
 
+  mcp-memory:
+    build:
+      context: .
+      dockerfile: ./apps/mcp-servers/memory/Dockerfile
+    profiles: ["demo"]
+    ports: ["127.0.0.1:3004:3004"]
+    env_file: .env
+    environment:
+      MEMORY_MCP_PORT: 3004
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ridemind}:${POSTGRES_PASSWORD:-ridemind_local_password}@postgres:5432/${POSTGRES_DB:-ridemind}?schema=public
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      NODE_ENV: ${NODE_ENV:-development}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-3000}
+      DB_POOL_MAX: ${DB_POOL_MAX:-5}
+    depends_on:
+      postgres: { condition: service_healthy }
+      migrate-seed: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3004/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
   api:
     build:
       context: .
@@ -149,6 +172,7 @@ services:
       FARE_MCP_URL: http://mcp-fare:3001/mcp
       ANALYTICS_MCP_URL: http://mcp-analytics:3002/mcp
       MOBILITY_MCP_URL: http://mcp-mobility:3003/mcp
+      MEMORY_MCP_URL: http://mcp-memory:3004/mcp
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       MCP_TIMEOUT_MS: ${MCP_TIMEOUT_MS:-5000}
       LLM_PROVIDER: ${LLM_PROVIDER:-mock}
@@ -163,4 +187,5 @@ services:
       mcp-fare: { condition: service_healthy }
       mcp-analytics: { condition: service_healthy }
       mcp-mobility: { condition: service_healthy }
+      mcp-memory: { condition: service_healthy }
       migrate-seed: { condition: service_completed_successfully }
