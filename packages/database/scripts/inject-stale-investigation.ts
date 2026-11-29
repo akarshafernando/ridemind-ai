@@ -1,5 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { assertSafeTestDatabase, createPgPool, getPrismaClient } from '../src/index';
+import { PrismaClient } from '@prisma/client';
+import {
+  assertSafeDestructiveTestDatabase,
+  createTestPgPool,
+  getTestDatabaseUrl,
+} from '../src/index';
 
 /** Insert one fresh-but-stale PENDING investigation with no BullMQ job. */
 function canonicalJson(value: unknown): string {
@@ -21,9 +26,10 @@ function envInt(name: string, fallback: number): number {
 }
 
 async function main(): Promise<void> {
-  const guardPool = createPgPool();
+  const databaseUrl = getTestDatabaseUrl();
+  const guardPool = createTestPgPool();
   try {
-    await assertSafeTestDatabase(guardPool);
+    await assertSafeDestructiveTestDatabase(guardPool);
   } finally {
     await guardPool.end();
   }
@@ -44,7 +50,9 @@ async function main(): Promise<void> {
   const intervalMs = envInt('SWEEPER_INTERVAL_MS', 30_000);
   const staleAt = new Date(Date.now() - pendingAfterMs - 1_000);
 
-  const prisma = getPrismaClient();
+  const prisma = new PrismaClient({
+    datasources: { db: { url: databaseUrl } },
+  });
   try {
     await prisma.investigation.create({
       data: {

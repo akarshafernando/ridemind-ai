@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Pool } from 'pg';
 import {
-  assertSafeTestDatabase,
-  createPgPool,
+  assertSafeDestructiveTestDatabase,
+  createTestPgPool,
   MemoryRepository,
   MemoryScope,
 } from '../src/index';
@@ -34,8 +34,8 @@ describe('MemoryRepository integration', () => {
   let memoryId: string;
 
   beforeAll(async () => {
-    pool = createPgPool();
-    await assertSafeTestDatabase(pool);
+    pool = createTestPgPool();
+    await assertSafeDestructiveTestDatabase(pool);
     repo = new MemoryRepository(pool);
     const { rows } = await pool.query<{ id: string }>(
       `INSERT INTO investigations (id, request_payload, status)

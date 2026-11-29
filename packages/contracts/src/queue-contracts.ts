@@ -7,8 +7,11 @@ export const investigationJobPayloadSchema = z.object({
   pickup_latitude: z.number().min(-90).max(90),
   dropoff_longitude: z.number().min(-180).max(180),
   dropoff_latitude: z.number().min(-90).max(90),
-  pickup_datetime: z.string().datetime(),
-  passenger_count: z.number().int().positive().max(10),
+  pickup_datetime: z
+    .string()
+    .datetime({ offset: true })
+    .transform((value) => new Date(value).toISOString()),
+  passenger_count: z.number().int().min(1).max(8),
 });
 
 export type InvestigationJobPayload = z.infer<typeof investigationJobPayloadSchema>;

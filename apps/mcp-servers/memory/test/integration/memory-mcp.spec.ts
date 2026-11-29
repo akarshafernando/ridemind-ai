@@ -5,7 +5,13 @@ import path from 'node:path';
 import { Pool } from 'pg';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { assertSafeTestDatabase, createPgPool, MemoryRepository } from '@ridemind/database';
+import {
+  assertSafeDestructiveTestDatabase,
+  createPgPool,
+  createTestPgPool,
+  getTestDatabaseUrl,
+  MemoryRepository,
+} from '@ridemind/database';
 import { loadConfig, MemoryMcpConfig } from '../../src/config';
 import { createApp } from '../../src/server';
 
@@ -25,9 +31,7 @@ function loadRepoEnv(): void {
 loadRepoEnv();
 
 const AUTH_TOKEN = 'test-memory-secret-token';
-const DATABASE_URL =
-  process.env.DATABASE_URL ||
-  'postgresql://ridemind:ridemind_local_password@localhost:5434/ridemind?schema=public';
+const DATABASE_URL = getTestDatabaseUrl();
 const SCOPE_A = { scopeType: 'tenant', scopeId: `mcp-mem-a-${process.pid}` };
 const SCOPE_B = { scopeType: 'tenant', scopeId: `mcp-mem-b-${process.pid}` };
 
@@ -114,12 +118,8 @@ describe('Memory MCP Server', () => {
   }
 
   beforeAll(async () => {
-    pool = createPgPool({
-      connectionString: DATABASE_URL,
-      statementTimeoutMs: 3000,
-      max: 5,
-    });
-    await assertSafeTestDatabase(pool);
+    pool = createTestPgPool();
+    await assertSafeDestructiveTestDatabase(pool);
     repository = new MemoryRepository(pool);
     const config: MemoryMcpConfig = {
       port: 0,

@@ -85,19 +85,30 @@ export class MemoryClientService {
     this.timeoutMs = Number.isInteger(rawTimeout) && rawTimeout > 0 ? rawTimeout : 5000;
   }
 
-  private async getClient(): Promise<Client> {
-    if (this.client) return this.client;
+  private async resetClient(transport?: StreamableHTTPClientTransport | null): Promise<void> {
+    const target = transport ?? this.transport;
+    this.client = null;
+    this.transport = null;
+    await target?.close().catch(() => undefined);
+  }
+
+  private async getClient(): Promise<{ client: Client; transport: StreamableHTTPClientTransport }> {
+    if (this.client && this.transport) {
+      return { client: this.client, transport: this.transport };
+    }
     const transport = new StreamableHTTPClientTransport(new URL(this.url), {
       requestInit: { headers: this.headers },
     });
     const client = new Client({ name: 'agent-worker-memory-client', version: '0.1.0' });
+    // Expose transport before connect so a timeout can close a hung handshake.
+    this.transport = transport;
+    this.client = null;
     try {
       await client.connect(transport);
       this.client = client;
-      this.transport = transport;
-      return client;
+      return { client, transport };
     } catch (err) {
-      await transport.close().catch(() => undefined);
+      await this.resetClient(transport);
       throw err;
     }
   }
@@ -110,25 +121,37 @@ export class MemoryClientService {
   ): Promise<T> {
     const startedAt = performance.now();
     const input = inputSchema.parse(args);
-    const client = await this.getClient();
     let timer: NodeJS.Timeout | undefined;
+    let activeTransport: StreamableHTTPClientTransport | null = null;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`Memory MCP ${name} timed out after ${this.timeoutMs}ms`)),
-        this.timeoutMs,
-      );
+      timer = setTimeout(() => {
+        void this.resetClient(activeTransport);
+        reject(new Error(`Memory MCP ${name} timed out after ${this.timeoutMs}ms`));
+      }, this.timeoutMs);
     });
     try {
-      const raw = (await Promise.race([
-        client.callTool({ name, arguments: input as Record<string, unknown> }),
-        timeout,
-      ])) as CallToolResult;
+      const operation = (async () => {
+        const { client, transport } = await this.getClient();
+        activeTransport = transport;
+        return (await client.callTool({
+          name,
+          arguments: input as Record<string, unknown>,
+        })) as CallToolResult;
+      })();
+
+      const raw = await Promise.race([operation, timeout]);
       if (raw.isError) {
         const text = raw.content?.[0]?.type === 'text' ? raw.content[0].text : 'Unknown memory tool error';
         throw new Error(`Memory MCP ${name} failed: ${text}`);
       }
       const text = raw.content?.[0]?.type === 'text' ? raw.content[0].text : '';
       return outputSchema.parse(JSON.parse(text));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes('timed out')) {
+        throw err;
+      }
+      throw err;
     } finally {
       if (timer) clearTimeout(timer);
       if (name === 'search_memory') {

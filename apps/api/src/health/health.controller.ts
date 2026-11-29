@@ -20,21 +20,30 @@ export class HealthController {
     }
 
     // Check Redis
+    const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
+    let redis: Redis | undefined;
     try {
-      const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-      const redis = new Redis(redisUrl, {
+      redis = new Redis(redisUrl, {
         connectTimeout: 2000,
         maxRetriesPerRequest: 1,
         lazyConnect: true,
+        retryStrategy: () => null,
       });
       await redis.connect();
       const pong = await redis.ping();
       if (pong === 'PONG') {
         redisStatus = 'connected';
       }
-      await redis.quit();
     } catch {
       redisStatus = 'disconnected';
+    } finally {
+      if (redis) {
+        try {
+          await redis.quit();
+        } catch {
+          redis.disconnect();
+        }
+      }
     }
 
     const isHealthy = dbStatus === 'connected' && redisStatus === 'connected';

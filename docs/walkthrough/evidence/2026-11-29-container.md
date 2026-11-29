@@ -1,10 +1,11 @@
 # CONTAINER WALKTHROUGH — VERIFIED
 
-**Recorded run:** 2026-11-29, 10:19–10:20 UTC
+**Recorded run:** 2026-11-29, 10:19–10:20 UTC. This file was originally committed before
+that run; it was corrected after the run to record the actual outputs and chronology.
 
-**Source tree:** final Step 3c working tree (`HEAD` at close-out; author `Akarsha Fernando`,
-date `2026-11-29`), including the observability package copy in the API, agent-worker and
-migrate-seed Dockerfiles
+**Source tree:** implementation baseline `a9339b8` (author `Akarsha Fernando`, date
+`2026-11-29`), including the observability package copy in the API, agent-worker and
+migrate-seed Dockerfiles. The corrected evidence text was added in a later fix commit.
 
 **Mode:** full `docker compose --profile demo` stack. Host API/worker process counts were
 `0` / `0` throughout the run.
@@ -66,8 +67,9 @@ SELECT count(*) FROM trips;
 210
 ```
 
-The local dev database has the committed 210-row fixture, not the fresh-clone 25k dataset;
-`pnpm db:seed` was skipped because trips already exist. No force-seed or restore was run.
+The local dev database already had 210 rows, not the fresh-clone 25k dataset. This is an
+observed local state, not a committed fixture; `pnpm db:seed` was skipped because trips
+already exist. No force-seed or restore was run.
 
 ## 1. Live submit and poll
 
@@ -76,12 +78,24 @@ POST /api/v1/investigations
 http=202
 {"investigationId":"f481e5f2-4bc3-4148-ac10-43491ea565e8","status":"PENDING","statusUrl":"/api/v1/investigations/f481e5f2-4bc3-4148-ac10-43491ea565e8","createdAt":"2026-11-29T10:19:31.630Z"}
 
-poll:
+poll (each request includes the shared dev key):
+curl -sS -H 'x-api-key: rm_dev_test_key_12345' \
+  localhost:3000/api/v1/investigations/f481e5f2-4bc3-4148-ac10-43491ea565e8 | jq -r .status
 01 PROCESSING
 02 COMPLETED
 ```
 
-Result assertions:
+Result assertions — produced by this projection of the saved GET body:
+
+```bash
+jq '{status, is_stub: .result.is_stub,
+     model_version: .result.modelInference.modelVersion,
+     totalSteps: .result.orchestration.totalSteps,
+     specialists: [.result.orchestration.specialistFindings[].specialist],
+     evidence_tools: [.result.orchestration.specialistFindings[].evidence[]?.sourceTool],
+     verdicts: [.result.orchestration.specialistFindings[] | {specialist, verdict}]}' \
+  /tmp/opencode/phase-5-result.json
+```
 
 ```json
 {
@@ -144,7 +158,8 @@ pnpm demo:inject-stale
   "queueJobCreated": false
 }
 
-GET /api/v1/investigations/8ba0665b-b762-48b2-a8e1-8287e35bec25
+GET /api/v1/investigations/8ba0665b-b762-48b2-a8e1-8287e35bec25 \
+  -H 'x-api-key: rm_dev_test_key_12345'
 {"status":"COMPLETED","error":null}
 
 SELECT event_type FROM investigation_events
@@ -191,7 +206,7 @@ rm_ml_inference_duration_ms_bucket{model_version="v1.0.0-synthetic25k",le="100"}
 GET /api/v1/metrics without key  -> 401
 GET /api/v1/metrics with wrong key -> 401
 
-pnpm eval
+pnpm eval | jq '{provider, caseCount: (.cases | length), allPassed}'
 { "provider": "mock", "caseCount": 8, "allPassed": true }
 ```
 
@@ -202,7 +217,7 @@ the missing and wrong-key cases.
 ## 5. What this does not claim
 
 - No live Gemini call, TLC download, force-seed, restore or dependency version change.
-- No fresh-clone 25k dataset; the local dev DB holds the committed 210-row fixture.
+- No fresh-clone 25k dataset; the local dev DB had 210 rows from earlier local work.
 - No repeat-memory semantic recall. The 32-dimension embedding is deterministic feature
   hashing; scope enforcement is proven by the memory MCP tests, not by this trace.
 - No per-user or per-tenant isolation. All callers of `rm_dev_test_key_12345` share one
@@ -212,4 +227,5 @@ the missing and wrong-key cases.
 
 `pnpm -r build` clean; `pnpm -r test` **237 passed**; API E2E **12 passed**; Python
 **21 passed**; `docker compose --profile demo config` exit 0; `pnpm eval` 8/8 mock cases.
-See `handoffs/handoff.md` §4.2.
+These are the `a9339b8` baseline counts; the post-review fix re-run is in
+`handoffs/handoff.md` §4.3.

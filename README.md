@@ -102,11 +102,16 @@ docker compose --profile demo up -d --build
   trips from `SEED_CSV` (default `data/seeds/synthetic_25k.csv`), then exits `0`.
 - The ML image **trains the committed artifact at build time** from that same CSV; there
   is no runtime training and no network dataset download.
-- API: `http://localhost:3000`; ML: `http://localhost:8000` (`/ready`, `/v1/models/active`).
-- MCP servers bind to `127.0.0.1` only: fare `:3001`, analytics `:3002`, mobility `:3003`, memory `:3004`.
-- **Port `5432` already in use?** Set `POSTGRES_PORT` in `.env` **and** update the matching
-  port in `DATABASE_URL` (e.g. `POSTGRES_PORT=5434` and `localhost:5434`). The same rule
-  applies to `REDIS_PORT` and `*_MCP_PORT` vs `*_MCP_URL`.
+- API: `http://localhost:${API_PORT:-3000}`; ML: `http://localhost:${ML_SERVICE_PORT:-8000}`
+  (`/ready`, `/v1/models/active`).
+- MCP servers bind to `127.0.0.1` only: fare `:${FARE_MCP_PORT:-3001}`, analytics
+  `:${ANALYTICS_MCP_PORT:-3002}`, mobility `:${MOBILITY_MCP_PORT:-3003}`, memory
+  `:${MEMORY_MCP_PORT:-3004}`.
+- **Host port already in use?** Set the matching `POSTGRES_PORT`, `REDIS_PORT`,
+  `ML_SERVICE_PORT`, `API_PORT`, or `*_MCP_PORT` in `.env`. In container mode the
+  container-side port and service-hostname URL stay fixed, so no URL edit is needed. In
+  host-run mode, update the matching host URL (`DATABASE_URL`, `REDIS_URL`,
+  `ML_SERVICE_URL`, `*_MCP_URL`) too.
 - `MCP_AUTH_TOKEN` is empty by default (development-only bypass). In
   `NODE_ENV=production`, a non-empty token is required at startup.
 
@@ -166,7 +171,8 @@ pnpm --filter agent-worker start:dev
 | `LLM_PROVIDER` | `mock` | `mock` is deterministic and key-free; `gemini` needs `GEMINI_API_KEY`. |
 | `AGENT_MODEL` | `gemini-2.5-flash` | Specialist model when `LLM_PROVIDER=gemini`. |
 | `AGENT_MAX_STEPS` / `AGENT_MAX_TOKENS` / `AGENT_TIMEOUT_MS` | `8` / `16000` / `15000` | Per-run budgets. |
-| `MEMORY_MCP_URL` / `MEMORY_MCP_PORT` | `http://localhost:3004/mcp` / `3004` | Memory MCP endpoint; worker builds trusted scope headers from config, never tool input. |
+| `MEMORY_MCP_URL` / `MEMORY_MCP_PORT` | `http://localhost:3004/mcp` / `3004` | Memory MCP endpoint. |
+| `MEMORY_SCOPE_TYPE` / `MEMORY_SCOPE_ID` | `global` / empty | Trusted worker scope headers; never derived from tool input or client headers. |
 | `WORKING_MEMORY_TTL_SECONDS` | `3600` | Redis working-state expiry. |
 | `MCP_TIMEOUT_MS` / `ML_TIMEOUT_MS` | `5000` / `3000` | Per-call timeouts. |
 | `DB_STATEMENT_TIMEOUT_MS` | `3000` | Query timeout (migrations/seed excluded). |
@@ -177,8 +183,11 @@ pnpm --filter agent-worker start:dev
 | `API_KEY_HASH` | hash of `rm_dev_test_key_12345` | Constant-time API key check. |
 | `ENABLE_TEST_TOGGLES` / `SIMULATE_FAILURE` | `false` / empty | E2E-only failure injection; inert unless both configured. |
 
-All credentials and URLs are defined once in `.env`/`.env.example` and referenced by
-compose. No secrets are committed.
+Credentials and URLs are defined once per mode in `.env`/`.env.example`: host URLs
+(`DATABASE_URL`, `REDIS_URL`, `ML_SERVICE_URL`, `*_MCP_URL`) for host-run commands, and
+`*_CONTAINER` URLs for Compose. Compose publishes configurable host ports and references
+the container URL set, so the same topology is not repeated across service blocks. No
+secrets are committed.
 
 ---
 
@@ -249,7 +258,7 @@ truth for server, client and worker validation.
 set -a; . ./.env; set +a
 docker compose up -d postgres redis
 
-pnpm -r test                         # 237 tests across 9 packages
+pnpm -r test                         # 256 tests across 10 packages after the post-review fixes (237 at baseline)
 pnpm --filter api test:e2e           # 12 tests: happy path, idempotency, auth boundary, validation, 2 failure paths
 cd services/ml-service && python3 -m pytest   # 21 tests: training + versioned API + metrics
 pnpm -r build                        # all TypeScript packages

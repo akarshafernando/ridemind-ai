@@ -15,6 +15,7 @@ import {
 } from '@ridemind/contracts';
 import { CreateInvestigationDto } from './dto/create-investigation.dto';
 import { hashPayload } from '../common/utils/hash';
+import { metrics } from '@ridemind/observability';
 
 export interface InvestigationCreatedResponse {
   investigationId: string;
@@ -64,6 +65,13 @@ export class InvestigationsService implements OnModuleDestroy {
       await this.queue.close();
     } catch {
       // ignore
+    }
+    if (typeof this.prisma.$disconnect === 'function') {
+      try {
+        await this.prisma.$disconnect();
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -138,6 +146,7 @@ export class InvestigationsService implements OnModuleDestroy {
       await this.queue.add('investigate', jobPayload, {
         jobId: investigation.id,
       });
+      metrics.increment('rm_queue_jobs_total', { state: 'pending' });
     } catch (queueErr) {
       // Leave the row PENDING and return a pollable ID. The worker sweeper
       // re-enqueues it after SWEEPER_PENDING_AFTER_MS.

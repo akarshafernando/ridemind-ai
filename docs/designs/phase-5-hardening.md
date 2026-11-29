@@ -2,7 +2,7 @@
 
 * **Author:** Akarsha Fernando
 * **Date:** 2026-11-29
-* **Status:** Reviewed draft — all EGM review blockers resolved; ready for implementation
+* **Status:** Implemented — Phase 5 commits `929fd1d`, `be043bb`, `a9339b8`; post-close-out fixes recorded in `docs/reviews/phase-5/2026-11-29_FULL_REVIEW_FINDINGS.md`
 * **Requirements source:** `docs/standards/spec-checklist.md` (every item answered in §13)
 * **Review record:** `docs/reviews/phase-5/consolidated_review_report.md` and `goldfish_review_report.md`
 * **Phase mapping:** repo Phase 5 == blueprint §20 Phase 6 ("Hardening and portfolio demonstration"). Repo numbering is authoritative; see `handoffs/handoff.md` §1 and §8.
@@ -98,9 +98,9 @@ Test overrides live in `apps/agent-worker/test/setup-env.ts`: interval 50 ms, pe
 2. For a `PENDING` row, validate `request_payload` with `investigationJobPayloadSchema` before any queue call. Invalid payload is terminal and does not enqueue. For a `PROCESSING` row, payload validation is only required when healing from a job result.
 3. Call `queue.getJob(id)` with the timeout and retry rules below. A queue lookup failure is non-terminal and emits an event.
 4. Read `job.getState()` and use these predicates:
-   * `terminalFailure(job)` = state `failed`, `finishedOn` non-null, and either `attemptsMade >= (job.opts.attempts ?? 1)` or `failedReason` starts with `UnrecoverableError`.
+   * `terminalFailure(job)` = state `failed` and `finishedOn` non-null. BullMQ moves retryable failures to `delayed`/`waiting`; only the terminal failure remains in `failed`, including `UnrecoverableError` at `attemptsMade < attempts`. `failedReason` is an error message and is never used to infer the error class.
    * `stalledActive(job)` = state `active`, `processedOn` older than `SWEEPER_PROCESSING_AFTER_MS`, and the DB row's `started_at` older than the same threshold.
-   * Other `failed` states mean retryable attempts are still pending and are skipped.
+   * `delayed`/`waiting` states mean retryable attempts are still pending and are skipped. A `failed` job without `finishedOn` is also skipped.
 5. Apply the first matching row from the matrix below. Every status write is conditional on the expected DB status and returns a count.
 
 #### Canonical state/action/reason table
@@ -162,8 +162,8 @@ BullMQ owns job retries: 3 attempts, exponential `1000/2000 ms` from `BULLMQ_BAC
 Conservative bound from a row becoming stale to terminal or recovery with defaults:
 
 * detection: `SWEEPER_PROCESSING_AFTER_MS + SWEEPER_INTERVAL_MS = 330 s` (or `90 s` for PENDING);
-* per recovery: job attempts `3 * (15000 + 5000 + 3000) = 69 s`, queue operations at most `2 * (2000 + 200) = 4.4 s`, next-tick wait up to `30 s`;
-* three recoveries plus one tick ceiling: `330 + 3 * (69 + 4.4 + 30) + 5 ≈ 646 s` (~11 min).
+* per recovery: job attempts `3 * (15000 + 5000 + 3000) + (1000 + 2000) = 72 s` (BullMQ exponential backoffs included), queue operations at most `2 * (2000 + 200) = 4.4 s`, next-tick wait up to `30 s`;
+* three recoveries plus one tick ceiling: `330 + 3 * (72 + 4.4 + 30) + 5 ≈ 649 s` (~11 min).
 
 This is a target derived from configured values, not a measured latency. Tests shrink every input and assert the bound formula with test values.
 
@@ -180,7 +180,9 @@ This is a target derived from configured values, not a measured latency. Tests s
 
 `createPrismaClient()` appends `options=-c%20statement_timeout=<DB_STATEMENT_TIMEOUT_MS>` to `DATABASE_URL` using Prisma v6's documented PostgreSQL `options` URL argument. Raw `pg` pools already set `statement_timeout` from the same variable; seed batch jobs explicitly override it to `0` and are exempt. Prisma CLI migrations use the unmodified CLI URL and are also exempt. All external HTTP calls keep `ML_TIMEOUT_MS`, `MCP_TIMEOUT_MS`, and `AGENT_TIMEOUT_MS`.
 
-Overlapping ticks are skipped with a local `running` flag; a skipped tick emits no event and is not counted as a scan. Shutdown order in `apps/agent-worker/src/main.ts`: stop the sweeper timer → call `worker.close()` (stop new jobs, drain active) → close `QueueEventsListener` → close MCP clients and Redis → exit within the existing 5000 ms drain window. An active job killed by the drain timeout leaves a PROCESSING row; startup reconciliation repairs it on restart.
+Overlapping ticks are skipped with a local `running` flag; a skipped tick emits no event and is not counted as a scan. Shutdown order in `apps/agent-worker/src/main.ts`: stop the sweeper timer → call `worker.close()` (stop new jobs, drain active) → close `QueueEventsListener` and the queue → close MCP clients and Redis → call `prisma.$disconnect()` → exit within the 5000 ms drain window. An active job killed by the drain timeout leaves a PROCESSING row; startup reconciliation repairs it on restart.
+
+The API uses the same contract: on `SIGTERM`/`SIGINT`, `createShutdownHandler` in `apps/api/src/common/shutdown/graceful-shutdown.ts` stops new requests via `app.close()`, waits at most `SHUTDOWN_DRAIN_TIMEOUT_MS` (default 5000 ms) for lifecycle hooks and active HTTP work, and exits. `InvestigationsService.onModuleDestroy()` closes the BullMQ queue and then the Prisma pool. Nest's default signal handlers are replaced by this single handler so cleanup is not started twice.
 
 ---
 
@@ -331,7 +333,7 @@ The canonical sweeper matrix, reason table, and queue-operation table are in §2
 | `packages/contracts/src/queue-contracts.ts` | Job payload schema and shared queue options factory. |
 | `.env.example`, `docker-compose.yml`, `package.json`, `apps/agent-worker/package.json` | Configuration and scripts. |
 
-No other Phase 0–4 production file is modified.
+The committed inventory also includes instrumentation/boundary, config, and packaging files not enumerated in the table above: `apps/agent-worker/test/integration/failure-handling.spec.ts`, `apps/agent-worker/src/services/memory-client.service.ts`, `apps/api/package.json`, `apps/mcp-servers/memory/src/server.ts`, `apps/agent-worker/Dockerfile`, `apps/api/Dockerfile`, `packages/database/Dockerfile`, `packages/database/package.json`, `packages/database/tsconfig.scripts.json`, and `pnpm-lock.yaml`. These additions do not rewrite Phase 0–4 decision logic. The Dockerfile changes are the approved Step 3c exception recorded in `handoffs/handoff.md` §21.3, and the lockfile changes are workspace importer entries only — no external dependency version was bumped.
 
 ---
 
@@ -422,7 +424,7 @@ interface EvalCase {
 |---|---|---|---|
 | `rm_api_requests_total` | counter | API request middleware | `route` (template), `status` (HTTP status) |
 | `rm_api_request_duration_ms` | histogram | API request middleware | `route` |
-| `rm_queue_jobs_total` | counter | Worker job wrapper | `state` (`pending|active|completed|failed|stalled`) |
+| `rm_queue_jobs_total` | counter | API enqueue path (`pending`), worker job wrapper (`active`/`completed`), queue-events listener (`failed`), sweeper stall branch (`stalled`) | `state` (`pending|active|completed|failed|stalled`) |
 | `rm_queue_wait_ms` | histogram | Worker job wrapper | none |
 | `rm_agent_duration_ms` | histogram | Worker/orchestrator instrumentation | `agent` (registered specialist names) |
 | `rm_mcp_tool_duration_ms` | histogram | Worker MCP client wrapper | `server`, `tool` |
@@ -431,7 +433,7 @@ interface EvalCase {
 | `rm_ml_inference_duration_ms` | histogram | Python ML service `/metrics` | `model_version` |
 | `rm_model_load_failures_total` | counter | Python ML service `/metrics` | none |
 
-All histograms use buckets `5, 25, 100, 500, 2000, +Inf`. Label values are bounded to route templates such as `/api/v1/investigations/:id`, the four queue states, the registered agent/server/tool names, and stable snake_case error codes. Raw UUIDs and secrets are never label values.
+All histograms use buckets `5, 25, 100, 500, 2000, +Inf`. Label values are bounded to route templates such as `/api/v1/investigations/:id`, the five queue states, the registered agent/server/tool names, and stable snake_case error codes. Raw UUIDs and secrets are never label values.
 
 Sample text from `GET /api/v1/metrics`:
 
@@ -490,6 +492,8 @@ Run `set -a; . ./.env; set +a` before any Prisma, seed, test, or walkthrough com
 
 **Verification matrix.** The commands above are repeated in `handoffs/handoff.md` §4 after 3c. Test counts are reported as baseline plus the named new specs rather than an invented final number. The legacy force-seed recovery command remains only in handoff §6 with a mandatory `current_database()` check and a warning that it truncates the demo `trips` table.
 
+**Committed-path correction.** The exact-path cells above reflect the planned steps, not every file in the three committed diffs. Add `apps/agent-worker/test/integration/failure-handling.spec.ts` and `packages/database/package.json` to 3a; `apps/api/package.json`, `apps/agent-worker/src/services/memory-client.service.ts`, `packages/observability/jest.config.js`, and `pnpm-lock.yaml` to 3b; and `apps/agent-worker/Dockerfile`, `apps/api/Dockerfile`, `apps/mcp-servers/memory/src/server.ts`, `packages/database/Dockerfile`, `packages/database/package.json`, `packages/database/tsconfig.scripts.json`, and `handoffs/handoff.md` to 3c. These are instrumentation, boundary-hook, config, and approved packaging changes only.
+
 Performance numbers are labelled targets until measured; no unmeasured number is a pass condition.
 
 ---
@@ -531,7 +535,7 @@ Performance numbers are labelled targets until measured; no unmeasured number is
 | §1 Crash recovery | §2.4 decision order and state/reason tables; counter→enqueue→event ordering; terminal reason persisted. |
 | §1 Two-step writes | DB insert → enqueue gap closed by PENDING sweep; enqueue → event ordered; job completion → DB update healed from `returnvalue` or stalled/terminal branch. |
 | §1 Every terminal state stores a reason | §2.4 reason table; every terminal row has non-empty `error_message` and `SWEEPER_TERMINAL_FAILURE` event. |
-| §1 (add) Graceful shutdown order | §2.4: timer → worker drain → listener → clients/Redis → exit within 5000 ms; startup sweep before accepting jobs. |
+| §1 (add) Graceful shutdown order | §2.4: worker timer → worker drain → listener/queue → clients/Redis → Prisma → exit within 5000 ms; API `SIGTERM`/`SIGINT` → `app.close()` drain → queue/Prisma cleanup → exit within `SHUTDOWN_DRAIN_TIMEOUT_MS`; startup sweep before accepting jobs. |
 | §1 (add) Retry ownership / nested retries / total time | §2.4 and §6; no nested retry layers; conservative bound computed from published values and labelled a target. |
 | §2 Method/path/request/response/status per endpoint | §5 table plus one canonical JSON example for each of PENDING, PROCESSING, COMPLETED, FAILED; `/health` corrected to live path. |
 | §2 Auth, validation, not-found | §5 status codes; §9 boundary tests; `404` unknown UUID, `400` malformed UUID, `401` auth failure, `400` scope-header failure. |
@@ -557,12 +561,12 @@ Performance numbers are labelled targets until measured; no unmeasured number is
 | §4 Version fields | `model_version` unchanged on ML outputs; sweeper events carry `attempt`; no new unversioned contract. |
 | §5 Numbers labelled target vs measured | Baseline counts are measured in handoff §4; sweeper bound and interval effects are labelled targets; eval latency is report-only. |
 | §5 Versions/flags verified | Prisma v6 connection options verified against Prisma docs; BullMQ 5.x, MCP SDK v1 line, Node 24 host / Node 22 container recorded in handoff/phase docs; `moveToFailed` signature marked verify with DB fallback. |
-| §5 Pin major of core tools | No dependency version change; existing pins in lockfiles and phase docs. |
+| §5 Pin major of core tools | No external dependency version change; existing major pins retained. `pnpm-lock.yaml` gained 27 workspace importer lines for `@ridemind/observability` links. |
 | §5 Diagrams render | Mermaid labels in §3 are quoted; no unquoted special characters. |
 | §5 Metadata from user | Author/date confirmed by the user in this session; no guessed names. |
 | §5 Computed values generated by command | No new hash is claimed; API key hash in `.env.example` was generated by the documented `sha256sum` command. |
 | §5 URLs/package names checked | No new package URL; `packages/observability` is a local workspace package; Prisma docs path is the v6 PostgreSQL connector page. |
-| §5 Names match implementation | "Sweeper recovery", "terminal reason", "fixture", and metric names match §10 paths; no claim of fraud detection or calibrated probability. |
+| §5 Names match implementation | "Sweeper recovery", "terminal reason", "fixture", and metric names match §10 paths; `fixture` means the committed synthetic CSV, not an observed local row count; no claim of fraud detection or calibrated probability. |
 | §5 One method per task | One sweeper class, one `stampTerminalFailure` helper, one job-options factory, one metrics renderer. |
 | §5 No unverified library internals | `moveToFailed` marked verify; required outcome and DB fallback are authoritative regardless of API shape. |
 | §6 Non-goals respected | No blueprint Phase 6, real data, frontend, or dependency changes in Phase 5 commits. |
@@ -571,20 +575,20 @@ Performance numbers are labelled targets until measured; no unmeasured number is
 | §6 No premature structure | No new business tables; one counter column, two indexes, one test marker, one small observability package. |
 | §6 No second source of truth | Reasons/events in §2.4; payloads in §5 only; eval cases in one JSON file; options in one factory. |
 | §6 Revisions keep earlier content | New doc reviewed and rewritten as one coherent draft; SITEMAP line already points to it; no earlier section deleted. |
-| §7 Health/startup config/request IDs | §5 health/metrics; §2.3 startup sweep and validation; `.env.example`; `request_id` at API ingress, `trace_id` = investigation ID. |
-| §7 Container start commands/root scripts | Existing Dockerfiles/compose unchanged except env; root gains `db:test:prepare`, `eval`, and `demo:inject-stale`; worker gains `eval`. |
+| §7 Health/startup config/request IDs | §5 health/metrics; §2.3 startup sweep plus `validateStartupConfig` (production fails fast on missing/malformed `API_KEY_HASH`, DB or Redis URL); `.env.example`; `request_id` at API ingress, `trace_id` = investigation ID. |
+| §7 Container start commands/root scripts | Three Dockerfiles changed in the approved Step 3c exception to copy `packages/observability/package.json`; compose changed only for env/config; root gains `db:test:prepare`, `eval`, and `demo:inject-stale`; worker gains `eval`. |
 | §7 Base image OS verified | No new image; Node 22 bookworm-slim and python 3.11-slim-bookworm already verified in handoff §4. |
 | §7 Infra tests fail loudly | Missing `TEST_DATABASE_URL` or marker aborts destructive tests; sweeper tests fail if Redis/Postgres absent. |
 | §7 Tests refuse wrong DB | Read-only guard keeps `ridemind`; destructive guard checks `ridemind_test` **and** marker label. |
 | §7 Test plan incl. failure path | Unit (sweeper matrix, guard, log/metric fields, eval scoring), integration (sweeper + real DB/queue, memory scope), E2E (existing 9 + boundary spec), Python (17 + observability), failure cases (timeout, 500, injection, unavailable MCP). §2.4 gives the retry/backoff duration formula and test overrides shrink every timeout so no test relies on a long wrapper timeout. |
 | §7 Toggle gated by env | `ENABLE_TEST_TOGGLES` unchanged; eval forces `LLM_PROVIDER=mock` and `NODE_ENV=test`; `METRICS_ENABLED` controls metrics route/instrumentation. |
-| §7 Compose profile/Dockerfiles/network | `docker compose --profile demo config` remains green; sweeper runs inside the existing worker container with service hostnames. |
+| §7 Compose profile/Dockerfiles/network | `docker compose --profile demo config` remains green; sweeper runs inside the existing worker container with service hostnames; every demo-profile service, including `agent-worker`, has a healthcheck (worker uses a 5 s heartbeat file checked against a 60 s freshness window). |
 | §7 One-command local run | `cp .env.example .env && docker compose --profile demo up -d --build`; walkthrough adds host path and build fallback. |
-| §7 Credentials defined once | `.env`/`.env.example`; metrics inherits API key guard; ML endpoint is internal; no new secret. |
+| §7 Credentials defined once | `.env`/`.env.example` define host URLs and `*_CONTAINER` URLs once each; Compose references the container set; metrics inherits API key guard; ML endpoint is internal; no new secret. |
 | §7 Fresh clone quickstart | README + walkthrough include `.env.example`, env export, migrations, dev seed, and test DB prep. |
-| §7 Configurable host ports | Existing env-driven ports; sweeper/metrics add no new host port. README already states that changing `POSTGRES_PORT`, `REDIS_PORT` or `*_MCP_PORT` requires the matching `DATABASE_URL`/`REDIS_URL`/`*_MCP_URL` change; no new port or URL is introduced. |
+| §7 Configurable host ports | Compose publishes `API_PORT`, `ML_SERVICE_PORT`, and all four `*_MCP_PORT` values from `.env` while container-side ports stay fixed; README distinguishes host-mode URL updates from container-mode host-port overrides. |
 | §7 `.env.example`/no secrets | Dev-only defaults; no real key committed. |
-| §7 (add) Auth implementation | Missing/empty/malformed/wrong key → `401` in constant time against `API_KEY_HASH`; dev bypass only when explicitly configured; production startup refuses empty `MCP_AUTH_TOKEN`. |
+| §7 (add) Auth implementation | Missing/empty/malformed/wrong key → `401` in constant time against a 64-char lowercase hex `API_KEY_HASH`; production startup refuses missing/empty/malformed `API_KEY_HASH` as well as empty `MCP_AUTH_TOKEN`; development only warns. |
 | §8 Ordered one-commit steps | R, 3a, 3b, 3c in §10; user-mandated three implementation commits with recorded exception; no layer mixing beyond §6 list. |
 | §8 Done-when per step | Runnable commands in §10 and final verification matrix in handoff §4. |
 | §8 Demo artifacts in a step | Walkthrough, env vars, scripts, and evidence path appear in 3a–3c; no missing Dockerfile for the demo profile. |

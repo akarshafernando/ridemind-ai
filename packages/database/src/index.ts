@@ -63,30 +63,11 @@ export function getPrismaClient(): PrismaClient {
 }
 
 /**
- * Safety guard for integration/E2E tests: aborts unless current_database()
- * is 'ridemind' and both 'trips' and 'investigations' tables exist.
+ * Removed: the old guard accepted the shared 'ridemind' dev database. Destructive
+ * work must target the isolated test database instead.
  */
-export async function assertSafeTestDatabase(pool: Pool): Promise<void> {
-  const dbRes = await pool.query<{ current_database: string }>(
-    'SELECT current_database()',
+export async function assertSafeTestDatabase(_pool: Pool): Promise<void> {
+  throw new Error(
+    "assertSafeTestDatabase was removed. Use assertSafeDestructiveTestDatabase(pool) with TEST_DATABASE_URL pointing at 'ridemind_test'.",
   );
-  const dbName = dbRes.rows[0]?.current_database;
-  if (dbName !== 'ridemind') {
-    throw new Error(
-      `Safety guard aborted: expected current_database() to be 'ridemind', got '${dbName ?? 'unknown'}'.`,
-    );
-  }
-
-  const tablesRes = await pool.query<{
-    trips_table: string | null;
-    investigations_table: string | null;
-  }>(
-    "SELECT to_regclass('public.trips')::text AS trips_table, to_regclass('public.investigations')::text AS investigations_table",
-  );
-  const { trips_table, investigations_table } = tablesRes.rows[0] ?? {};
-  if (!trips_table || !investigations_table) {
-    throw new Error(
-      `Safety guard aborted: required tables missing in 'ridemind' (trips=${trips_table ?? 'null'}, investigations=${investigations_table ?? 'null'}).`,
-    );
-  }
 }

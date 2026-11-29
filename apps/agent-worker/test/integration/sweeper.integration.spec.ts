@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Queue } from 'bullmq';
 import { PrismaClient, getTestDatabaseUrl } from '@ridemind/database';
 import { InvestigationJobPayload } from '@ridemind/contracts';
@@ -18,15 +19,17 @@ const config: SweeperConfig = {
   queueOpRetryDelayMs: 10,
 };
 
-const payload: InvestigationJobPayload = {
-  investigationId: '00000000-0000-4000-8000-000000000091',
-  pickup_longitude: -73.9851,
-  pickup_latitude: 40.7484,
-  dropoff_longitude: -73.9855,
-  dropoff_latitude: 40.7489,
-  pickup_datetime: '2026-11-24T10:00:00.000Z',
-  passenger_count: 1,
-};
+function payloadFor(id: string): InvestigationJobPayload {
+  return {
+    investigationId: id,
+    pickup_longitude: -73.9851,
+    pickup_latitude: 40.7484,
+    dropoff_longitude: -73.9855,
+    dropoff_latitude: 40.7489,
+    pickup_datetime: '2026-11-24T10:00:00.000Z',
+    passenger_count: 1,
+  };
+}
 
 function redisConnection() {
   const url = new URL(process.env.REDIS_URL ?? 'redis://localhost:6379');
@@ -56,7 +59,18 @@ describe('InvestigationSweeper (real Postgres + Redis)', () => {
   afterEach(async () => {
     for (const id of createdIds) {
       const job = await queue.getJob(id);
-      if (job) await job.remove();
+      // A leftover job can still be locked by an interrupted worker. Removing
+      // the DB row is sufficient; the next sweep ignores it because no row exists.
+      if (job) {
+        try {
+          await job.remove();
+        } catch {
+          // Leave the stale queue key; it has no DB row to act on.
+        }
+      }
+      await prisma.investigationEvent.deleteMany({
+        where: { investigationId: id },
+      });
       await prisma.investigation.deleteMany({ where: { id } });
     }
     createdIds.length = 0;
@@ -68,10 +82,12 @@ describe('InvestigationSweeper (real Postgres + Redis)', () => {
   });
 
   it('re-enqueues a stale PENDING row with no queue job', async () => {
+    const id = randomUUID();
+    const payload = payloadFor(id);
     const created = await prisma.investigation.create({
       data: {
-        id: payload.investigationId,
-        idempotency_key: 'sweeper-integration-pending',
+        id,
+        idempotency_key: `sweeper-integration-pending-${id}`,
         status: 'PENDING',
         request_payload: payload as unknown as object,
       },
@@ -94,13 +110,13 @@ describe('InvestigationSweeper (real Postgres + Redis)', () => {
   });
 
   it('stamps a stale PROCESSING row with no queue job as FAILED', async () => {
-    const id = '00000000-0000-4000-8000-000000000092';
+    const id = randomUUID();
     const created = await prisma.investigation.create({
       data: {
         id,
-        idempotency_key: 'sweeper-integration-processing',
+        idempotency_key: `sweeper-integration-processing-${id}`,
         status: 'PROCESSING',
-        request_payload: { ...payload, investigationId: id } as unknown as object,
+        request_payload: payloadFor(id) as unknown as object,
         started_at: new Date(Date.now() - 1000),
       },
     });

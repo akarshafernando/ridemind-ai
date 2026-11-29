@@ -4,6 +4,7 @@ import {
   validateSweeperTiming,
 } from '../../src/sweeper/investigation.sweeper';
 import { getInvestigationQueueOptions } from '@ridemind/contracts';
+import { metrics } from '@ridemind/observability';
 
 const now = new Date('2026-11-29T10:00:00.000Z');
 const ID = '00000000-0000-4000-8000-000000000001';
@@ -246,7 +247,7 @@ describe('InvestigationSweeper', () => {
     );
   });
 
-  it('skips a failed job whose retries are still pending', async () => {
+  it('stamps an unrecoverable job failure at attempt 1', async () => {
     const prisma = makePrisma([makeRow()]);
     const queue = makeQueue(
       jest.fn().mockResolvedValue(
@@ -254,6 +255,32 @@ describe('InvestigationSweeper', () => {
           getState: jest.fn().mockResolvedValue('failed'),
           attemptsMade: 1,
           finishedOn: now.getTime() - 1000,
+          failedReason: 'VALIDATION_ERROR: bad input',
+        }),
+      ),
+    );
+
+    const summary = await build(prisma, queue).sweep(now);
+
+    expect(summary.failed).toBe(1);
+    expect(prisma.failedCalls()[0].data.error_message).toBe(
+      'TERMINAL_JOB_FAILURE_NOT_STAMPED',
+    );
+    expect(prisma.create.mock.calls[0][0].data.details.jobFailedReason).toBe(
+      'VALIDATION_ERROR: bad input',
+    );
+  });
+
+  it('skips a failed job whose retries are still pending', async () => {
+    const prisma = makePrisma([makeRow()]);
+    const queue = makeQueue(
+      jest.fn().mockResolvedValue(
+        makeJob({
+          // BullMQ moves retryable failures to delayed/waiting; only the final
+          // failure remains in `failed` and gets a finishedOn timestamp.
+          getState: jest.fn().mockResolvedValue('delayed'),
+          attemptsMade: 1,
+          finishedOn: undefined,
           failedReason: 'transient',
         }),
       ),
@@ -281,6 +308,9 @@ describe('InvestigationSweeper', () => {
   });
 
   it('moves a stalled active job to failed and still stamps the DB row', async () => {
+    const originalMetrics = process.env.METRICS_ENABLED;
+    process.env.METRICS_ENABLED = 'true';
+    metrics.reset();
     const job = makeJob({
       getState: jest.fn().mockResolvedValue('active'),
       processedOn: now.getTime() - 1000,
@@ -291,15 +321,23 @@ describe('InvestigationSweeper', () => {
     );
     const queue = makeQueue(jest.fn().mockResolvedValue(job));
 
-    const summary = await build(prisma, queue).sweep(now);
+    try {
+      const summary = await build(prisma, queue).sweep(now);
 
-    expect(summary.failed).toBe(1);
-    expect(job.moveToFailed).toHaveBeenCalledWith(
-      expect.any(Error),
-      'sweeper',
-    );
-    expect(prisma.failedCalls()[0].data.error_message).toBe('STALLED_JOB_TIMEOUT');
-    expect(prisma.eventTypes()).toContain('SWEEPER_STALL_DETECTED');
+      expect(summary.failed).toBe(1);
+      expect(job.moveToFailed).toHaveBeenCalledWith(
+        expect.any(Error),
+        'sweeper',
+      );
+      expect(prisma.failedCalls()[0].data.error_message).toBe(
+        'STALLED_JOB_TIMEOUT',
+      );
+      expect(prisma.eventTypes()).toContain('SWEEPER_STALL_DETECTED');
+      expect(metrics.render()).toContain('rm_queue_jobs_total{state="stalled"} 1');
+    } finally {
+      if (originalMetrics === undefined) delete process.env.METRICS_ENABLED;
+      else process.env.METRICS_ENABLED = originalMetrics;
+    }
   });
 
   it('skips an active PROCESSING job that is not stalled', async () => {

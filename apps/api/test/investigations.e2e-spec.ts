@@ -8,7 +8,12 @@ import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { Worker } from 'bullmq';
 import { Pool } from 'pg';
-import { assertSafeTestDatabase, createPgPool, getPrismaClient, PrismaClient } from '@ridemind/database';
+import {
+  assertSafeDestructiveTestDatabase,
+  createTestPgPool,
+  getTestDatabaseUrl,
+  PrismaClient,
+} from '@ridemind/database';
 import { InvestigationJobPayload } from '@ridemind/contracts';
 import { AppModule } from '../src/app.module';
 import { ZodValidationFilter } from '../src/common/filters/zod-validation.filter';
@@ -28,6 +33,9 @@ process.env.ML_TIMEOUT_MS = '500';
 process.env.MCP_TIMEOUT_MS = '1000';
 const ML_TEST_PORT = 18001;
 process.env.ML_SERVICE_URL = `http://127.0.0.1:${ML_TEST_PORT}`;
+const TEST_DATABASE_URL = getTestDatabaseUrl();
+// Destructive E2E must never touch the dev database.
+process.env.DATABASE_URL = TEST_DATABASE_URL;
 
 const API_KEY = 'rm_dev_test_key_12345';
 const ML_SERVICE_DIR = path.resolve(__dirname, '../../../services/ml-service');
@@ -150,16 +158,16 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + tra
   };
 
   beforeAll(async () => {
-    const guardPool = createPgPool();
+    const guardPool = createTestPgPool();
     try {
-      await assertSafeTestDatabase(guardPool);
+      await assertSafeDestructiveTestDatabase(guardPool);
       const { rows } = await guardPool.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM trips',
       );
       const tripCount = Number(rows[0]?.count ?? 0);
       if (!Number.isFinite(tripCount) || tripCount === 0) {
         throw new Error(
-          'E2E requires seeded trips; the trips table is empty. Run `pnpm db:seed` first.',
+          'E2E requires seeded trips in the isolated test database; the trips table is empty. Run `pnpm db:test:prepare` and seed the test DB.',
         );
       }
     } finally {
@@ -185,11 +193,11 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + tra
     const farePort = (fareMcpServer.address() as AddressInfo).port;
 
     // 3. Start mobility MCP server in-process (connects to PostgreSQL)
-    mobilityPool = createPgPool();
+    mobilityPool = createTestPgPool();
     const mobilityApp = createMobilityApp(
       {
         port: 0,
-        databaseUrl: process.env.DATABASE_URL!,
+        databaseUrl: TEST_DATABASE_URL,
         statementTimeoutMs: 3000,
         poolMax: 5,
         mcpAuthToken: '',
@@ -202,11 +210,11 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + tra
     const mobilityPort = (mobilityMcpServer.address() as AddressInfo).port;
 
     // 3b. Start analytics MCP server in-process (connects to PostgreSQL)
-    analyticsPool = createPgPool();
+    analyticsPool = createTestPgPool();
     const analyticsApp = createAnalyticsApp(
       {
         port: 0,
-        databaseUrl: process.env.DATABASE_URL!,
+        databaseUrl: TEST_DATABASE_URL,
         statementTimeoutMs: 3000,
         poolMax: 5,
         mcpAuthToken: '',
@@ -236,7 +244,9 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + tra
     app.useGlobalFilters(new ZodValidationFilter());
     await app.init();
 
-    prisma = getPrismaClient();
+    prisma = new PrismaClient({
+      datasources: { db: { url: TEST_DATABASE_URL } },
+    });
     const redisConnection = parseRedisConnection(
       process.env.REDIS_URL || 'redis://localhost:6379',
     );
@@ -414,7 +424,7 @@ describe('Investigations E2E (API + Worker + MCP Servers + PostGIS + Redis + tra
       expect(findings.some((finding) => finding.verdict !== 'INCONCLUSIVE')).toBe(true);
 
       // Phase 3: durable state transitions and step timings were persisted.
-      const auditPool = createPgPool();
+      const auditPool = createTestPgPool();
       try {
         const { rows } = await auditPool.query<{ event_types: string[] }>(
           `SELECT ARRAY_AGG(DISTINCT event_type) AS event_types

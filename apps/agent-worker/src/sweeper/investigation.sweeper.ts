@@ -7,6 +7,7 @@ import {
   investigationJobPayloadSchema,
 } from '@ridemind/contracts';
 import { stampTerminalFailure } from '../common/terminal-status';
+import { metrics } from '@ridemind/observability';
 
 export interface SweepSummary {
   scannedPending: number;
@@ -262,11 +263,10 @@ export class InvestigationSweeper {
       }
 
       if (state === 'failed') {
-        const attempts = job.opts.attempts ?? 1;
-        const terminal =
-          job.finishedOn != null &&
-          (job.attemptsMade >= attempts ||
-            job.failedReason?.startsWith('UnrecoverableError') === true);
+        // BullMQ moves retryable failures back to delayed/waiting. A job that is
+        // still in `failed` with a finishedOn timestamp is terminal, regardless
+        // of attemptsMade or the text of failedReason.
+        const terminal = job.finishedOn != null;
         return terminal
           ? { kind: 'terminal-failed', job }
           : { kind: 'skip', detail: 'retry-pending' };
@@ -330,6 +330,7 @@ export class InvestigationSweeper {
       case 'stalled-active':
         // A PENDING row with an active job has not written started_at yet; leave
         // the processor in charge rather than racing its state transition.
+        metrics.increment('rm_queue_jobs_total', { state: 'stalled' });
         summary.skipped += 1;
         return;
 
@@ -379,6 +380,7 @@ export class InvestigationSweeper {
         return;
 
       case 'stalled-active': {
+        metrics.increment('rm_queue_jobs_total', { state: 'stalled' });
         await this.event(row.id, 'SWEEPER_STALL_DETECTED', row.status, 1, {
           processedOn: observed.job.processedOn ?? null,
           startedAt: row.started_at?.toISOString() ?? null,

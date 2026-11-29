@@ -4,7 +4,12 @@ import { AddressInfo } from 'node:net';
 import { Pool } from 'pg';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { assertSafeTestDatabase, createPgPool } from '@ridemind/database';
+import {
+  assertSafeDestructiveTestDatabase,
+  createPgPool,
+  createTestPgPool,
+  getTestDatabaseUrl,
+} from '@ridemind/database';
 import { AnalyticsMcpConfig } from '../../src/config';
 import { createApp } from '../../src/server';
 
@@ -47,9 +52,7 @@ function sendRawHttp(
 
 describe('Analytics MCP Server Integration Tests', () => {
   const AUTH_TOKEN = 'test-analytics-secret-token';
-  const DATABASE_URL =
-    process.env.DATABASE_URL ||
-    'postgresql://ridemind:ridemind_local_password@localhost:5434/ridemind?schema=public';
+  const DATABASE_URL = getTestDatabaseUrl();
 
   let pool: Pool;
   let mcpServer: http.Server;
@@ -61,13 +64,23 @@ describe('Analytics MCP Server Integration Tests', () => {
 
   beforeAll(async () => {
     // 1. Create pg pool and verify safe test database
-    pool = createPgPool({
-      connectionString: DATABASE_URL,
-      statementTimeoutMs: 3000,
-      max: 5,
-    });
+    pool = createTestPgPool();
 
-    await assertSafeTestDatabase(pool);
+    await assertSafeDestructiveTestDatabase(pool);
+
+    // Remove fixtures left by an interrupted run. The suite is rerunnable and
+    // must not inherit extra rows that change the expected counts below.
+    await pool.query(`
+      DELETE FROM trips
+      WHERE (pickup_datetime, fare_amount, trip_distance) IN (
+        ('2015-12-15 10:00:00'::timestamp, 15.00, 2.50),
+        ('2015-12-15 14:00:00'::timestamp, 25.00, 4.00),
+        ('2015-07-15 11:00:00'::timestamp, 12.00, 1.80),
+        ('2015-12-10 00:00:00'::timestamp, 8.00, 1.00),
+        ('2015-12-20 00:00:00'::timestamp, 10.00, 1.50),
+        ('2015-11-01 01:30:00'::timestamp, 14.00, 2.00)
+      )
+    `);
 
     // 2. Start MCP Express server
     const config: AnalyticsMcpConfig = {

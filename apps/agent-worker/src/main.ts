@@ -14,6 +14,7 @@ import {
 } from './sweeper/investigation.sweeper';
 import { getPrismaClient } from '@ridemind/database';
 import { InvestigationJobPayload } from '@ridemind/contracts';
+import { writeHeartbeat } from './common/heartbeat';
 
 dotenv.config();
 
@@ -37,7 +38,22 @@ function envInt(name: string, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+const heartbeatPath =
+  process.env.WORKER_HEARTBEAT_FILE ?? '/tmp/agent-worker-heartbeat';
+
+function beat(): void {
+  try {
+    writeHeartbeat(heartbeatPath);
+  } catch (err) {
+    console.warn('[AgentWorker] Could not write heartbeat:', err);
+  }
+}
+
 async function bootstrap() {
+  beat();
+  const heartbeatTimer = setInterval(beat, 5000);
+  heartbeatTimer.unref();
+
   const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
   const connection = parseRedisConnection(redisUrl);
 
@@ -110,6 +126,13 @@ async function bootstrap() {
 
   const shutdownTimeoutMs = 5000;
   let isShuttingDown = false;
+  let prismaClosed = false;
+
+  async function closePrisma() {
+    if (prismaClosed) return;
+    prismaClosed = true;
+    await prisma.$disconnect();
+  }
 
   async function shutdown() {
     if (isShuttingDown) return;
@@ -121,8 +144,9 @@ async function bootstrap() {
     try {
       await Promise.race([
         (async () => {
-          // 1. Stop the sweeper before new work is accepted.
+          // 1. Stop the sweeper and heartbeat before new work is accepted.
           if (sweeperTimer) clearInterval(sweeperTimer);
+          clearInterval(heartbeatTimer);
           // 2. Stop the worker and drain an active job.
           await worker.close();
           // 3. Close the terminal-event listener, then the queue client.
@@ -132,12 +156,17 @@ async function bootstrap() {
           await mcpClient.close();
           await memoryClient.close();
           await workingRedis.quit();
+          // 5. Close the Prisma pool after all consumers have stopped.
+          await closePrisma();
         })(),
         timeout,
       ]);
     } catch (err) {
       console.error('[AgentWorker] Error during shutdown:', err);
     } finally {
+      await closePrisma().catch((err) =>
+        console.error('[AgentWorker] Error closing Prisma:', err),
+      );
       process.exit(0);
     }
   }

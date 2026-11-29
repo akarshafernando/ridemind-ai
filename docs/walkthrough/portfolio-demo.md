@@ -25,8 +25,9 @@ pnpm db:seed
 
 Expected observation: migrations report no pending changes after the first run and seed is
 idempotent. On a fresh clone `SELECT count(*) FROM trips` is `25000`; an already-seeded
-local database may report a smaller committed fixture and `db:seed` prints
-`Trips table already seeded; skipping`. Never use `--force` in this walkthrough.
+local database may report a smaller row count from earlier local work and `db:seed` prints
+`Trips table already seeded; skipping`. That local row count is not a committed fixture and
+is not reproducible from a fresh clone. Never use `--force` in this walkthrough.
 
 ```bash
 psql "${DATABASE_URL%%\?*}" -Atc 'SELECT count(*) FROM trips'
@@ -43,13 +44,14 @@ docker compose --profile demo ps
 ```
 
 Expected observation: all demo services are healthy or have exited `0` for the one-shot
-`migrate-seed`; `api` is published on `:3000` and `ml-service` on `:8000`. The API and worker
-images include `@ridemind/observability`, so the metrics route exists in the container.
+`migrate-seed`; `api` is published on `:3000` and `ml-service` on `:8000`. The API image
+mounts `@ridemind/observability` metrics at `/api/v1/metrics`; the worker image produces
+metric values but does not expose an HTTP route.
 
 ```bash
 curl -fsS localhost:3000/health
 curl -fsS localhost:8000/ready
-curl -fsS localhost:8000/v1/models/active | jq '{active_version, is_stub}'
+curl -fsS localhost:8000/v1/models/active | jq '{version, is_stub}'
 ```
 
 Expected observation: API health is `healthy`; ML is ready and serves
@@ -103,8 +105,10 @@ Expected observation: `COMPLETED`. The result asserts:
 ```bash
 jq '{status, is_stub: .result.is_stub,
      model_version: .result.modelInference.modelVersion,
+     totalSteps: .result.orchestration.totalSteps,
      specialists: [.result.orchestration.specialistFindings[].specialist],
-     evidence_tools: [.result.orchestration.specialistFindings[].evidence[]?.sourceTool]}' \
+     evidence_tools: [.result.orchestration.specialistFindings[].evidence[]?.sourceTool],
+     verdicts: [.result.orchestration.specialistFindings[] | {specialist, verdict}]}' \
   /tmp/opencode/phase-5-result.json
 ```
 

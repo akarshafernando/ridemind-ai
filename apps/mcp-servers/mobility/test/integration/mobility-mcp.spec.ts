@@ -4,7 +4,12 @@ import { AddressInfo } from 'node:net';
 import { Pool } from 'pg';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { assertSafeTestDatabase, createPgPool } from '@ridemind/database';
+import {
+  assertSafeDestructiveTestDatabase,
+  createPgPool,
+  createTestPgPool,
+  getTestDatabaseUrl,
+} from '@ridemind/database';
 import { MobilityMcpConfig } from '../../src/config';
 import { createApp } from '../../src/server';
 import { mapPgError } from '../../src/mobility.service';
@@ -48,9 +53,7 @@ function sendRawHttp(
 
 describe('Mobility MCP Server Integration Tests', () => {
   const AUTH_TOKEN = 'test-mobility-secret-token';
-  const DATABASE_URL =
-    process.env.DATABASE_URL ||
-    'postgresql://ridemind:ridemind_local_password@localhost:5434/ridemind?schema=public';
+  const DATABASE_URL = getTestDatabaseUrl();
 
   let pool: Pool;
   let mcpServer: http.Server;
@@ -64,13 +67,9 @@ describe('Mobility MCP Server Integration Tests', () => {
   // Point B (far from Times Square: JFK ~21km away): 40.6413, -73.7781
 
   beforeAll(async () => {
-    pool = createPgPool({
-      connectionString: DATABASE_URL,
-      statementTimeoutMs: 3000,
-      max: 5,
-    });
+    pool = createTestPgPool();
 
-    await assertSafeTestDatabase(pool);
+    await assertSafeDestructiveTestDatabase(pool);
 
     const config: MobilityMcpConfig = {
       port: 0,

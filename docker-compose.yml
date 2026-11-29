@@ -43,7 +43,7 @@ services:
     profiles: ["demo"]
     env_file: .env
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-ridemind}:${POSTGRES_PASSWORD:-ridemind_local_password}@postgres:5432/${POSTGRES_DB:-ridemind}?schema=public
+      DATABASE_URL: ${DATABASE_URL_CONTAINER:-postgresql://ridemind:ridemind_local_password@postgres:5432/ridemind?schema=public}
       SEED_CSV: ${SEED_CSV:-data/seeds/synthetic_25k.csv}
     depends_on:
       postgres: { condition: service_healthy }
@@ -54,11 +54,11 @@ services:
       context: .
       dockerfile: ./apps/mcp-servers/fare/Dockerfile
     profiles: ["demo"]
-    ports: ["127.0.0.1:3001:3001"]
+    ports: ["127.0.0.1:${FARE_MCP_PORT:-3001}:3001"]
     env_file: .env
     environment:
       FARE_MCP_PORT: 3001
-      ML_SERVICE_URL: http://ml-service:8000
+      ML_SERVICE_URL: ${ML_SERVICE_URL_CONTAINER:-http://ml-service:8000}
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       NODE_ENV: ${NODE_ENV:-development}
       ML_TIMEOUT_MS: ${ML_TIMEOUT_MS:-3000}
@@ -75,11 +75,11 @@ services:
       context: .
       dockerfile: ./apps/mcp-servers/analytics/Dockerfile
     profiles: ["demo"]
-    ports: ["127.0.0.1:3002:3002"]
+    ports: ["127.0.0.1:${ANALYTICS_MCP_PORT:-3002}:3002"]
     env_file: .env
     environment:
       ANALYTICS_MCP_PORT: 3002
-      DATABASE_URL: postgresql://${POSTGRES_USER:-ridemind}:${POSTGRES_PASSWORD:-ridemind_local_password}@postgres:5432/${POSTGRES_DB:-ridemind}?schema=public
+      DATABASE_URL: ${DATABASE_URL_CONTAINER:-postgresql://ridemind:ridemind_local_password@postgres:5432/ridemind?schema=public}
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       NODE_ENV: ${NODE_ENV:-development}
       DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-3000}
@@ -98,11 +98,11 @@ services:
       context: .
       dockerfile: ./apps/mcp-servers/mobility/Dockerfile
     profiles: ["demo"]
-    ports: ["127.0.0.1:3003:3003"]
+    ports: ["127.0.0.1:${MOBILITY_MCP_PORT:-3003}:3003"]
     env_file: .env
     environment:
       MOBILITY_MCP_PORT: 3003
-      DATABASE_URL: postgresql://${POSTGRES_USER:-ridemind}:${POSTGRES_PASSWORD:-ridemind_local_password}@postgres:5432/${POSTGRES_DB:-ridemind}?schema=public
+      DATABASE_URL: ${DATABASE_URL_CONTAINER:-postgresql://ridemind:ridemind_local_password@postgres:5432/ridemind?schema=public}
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       NODE_ENV: ${NODE_ENV:-development}
       DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-3000}
@@ -121,11 +121,11 @@ services:
       context: .
       dockerfile: ./apps/mcp-servers/memory/Dockerfile
     profiles: ["demo"]
-    ports: ["127.0.0.1:3004:3004"]
+    ports: ["127.0.0.1:${MEMORY_MCP_PORT:-3004}:3004"]
     env_file: .env
     environment:
       MEMORY_MCP_PORT: 3004
-      DATABASE_URL: postgresql://${POSTGRES_USER:-ridemind}:${POSTGRES_PASSWORD:-ridemind_local_password}@postgres:5432/${POSTGRES_DB:-ridemind}?schema=public
+      DATABASE_URL: ${DATABASE_URL_CONTAINER:-postgresql://ridemind:ridemind_local_password@postgres:5432/ridemind?schema=public}
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       NODE_ENV: ${NODE_ENV:-development}
       DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-3000}
@@ -144,12 +144,12 @@ services:
       context: .
       dockerfile: ./apps/api/Dockerfile
     profiles: ["demo"]
-    ports: ["3000:3000"]
+    ports: ["${API_PORT:-3000}:3000"]
     env_file: .env
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-ridemind}:${POSTGRES_PASSWORD:-ridemind_local_password}@postgres:5432/${POSTGRES_DB:-ridemind}?schema=public
-      REDIS_URL: redis://redis:6379
-      ML_SERVICE_URL: http://ml-service:8000
+      DATABASE_URL: ${DATABASE_URL_CONTAINER:-postgresql://ridemind:ridemind_local_password@postgres:5432/ridemind?schema=public}
+      REDIS_URL: ${REDIS_URL_CONTAINER:-redis://redis:6379}
+      ML_SERVICE_URL: ${ML_SERVICE_URL_CONTAINER:-http://ml-service:8000}
       PORT: 3000
     depends_on:
       postgres: { condition: service_healthy }
@@ -169,12 +169,16 @@ services:
     profiles: ["demo"]
     env_file: .env
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-ridemind}:${POSTGRES_PASSWORD:-ridemind_local_password}@postgres:5432/${POSTGRES_DB:-ridemind}?schema=public
-      REDIS_URL: redis://redis:6379
-      FARE_MCP_URL: http://mcp-fare:3001/mcp
-      ANALYTICS_MCP_URL: http://mcp-analytics:3002/mcp
-      MOBILITY_MCP_URL: http://mcp-mobility:3003/mcp
-      MEMORY_MCP_URL: http://mcp-memory:3004/mcp
+      DATABASE_URL: ${DATABASE_URL_CONTAINER:-postgresql://ridemind:ridemind_local_password@postgres:5432/ridemind?schema=public}
+      REDIS_URL: ${REDIS_URL_CONTAINER:-redis://redis:6379}
+      ML_SERVICE_URL: ${ML_SERVICE_URL_CONTAINER:-http://ml-service:8000}
+      FARE_MCP_URL: ${FARE_MCP_URL_CONTAINER:-http://mcp-fare:3001/mcp}
+      ANALYTICS_MCP_URL: ${ANALYTICS_MCP_URL_CONTAINER:-http://mcp-analytics:3002/mcp}
+      MOBILITY_MCP_URL: ${MOBILITY_MCP_URL_CONTAINER:-http://mcp-mobility:3003/mcp}
+      MEMORY_MCP_URL: ${MEMORY_MCP_URL_CONTAINER:-http://mcp-memory:3004/mcp}
+      WORKER_HEARTBEAT_FILE: /tmp/agent-worker-heartbeat
+      MEMORY_SCOPE_TYPE: ${MEMORY_SCOPE_TYPE:-global}
+      MEMORY_SCOPE_ID: ${MEMORY_SCOPE_ID:-}
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       MCP_TIMEOUT_MS: ${MCP_TIMEOUT_MS:-5000}
       LLM_PROVIDER: ${LLM_PROVIDER:-mock}
@@ -202,3 +206,8 @@ services:
       mcp-mobility: { condition: service_healthy }
       mcp-memory: { condition: service_healthy }
       migrate-seed: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"const fs=require('fs');const p=process.env.WORKER_HEARTBEAT_FILE||'/tmp/agent-worker-heartbeat';process.exit(Date.now()-fs.statSync(p).mtimeMs<60000?0:1)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 5

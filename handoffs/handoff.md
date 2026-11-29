@@ -2,10 +2,10 @@
 
 **Date:** 2026-11-29
 **Repo:** `ridemind-ai` (pnpm monorepo)
-**Branch:** `main`
+**Branch:** `master`
 **Base commit:** `3820043 feat: add ML service API tests per design draft §3.2.2 and spec-checklist §1.5, §4`
 **Session focus:** Phase 2 Step 6 close-out, then **repo Phase 3 (Memory & Guardrails)** and **repo Phase 4 (Fare ML vertical slice on the committed synthetic dataset)**. User explicitly deferred the real TLC download; no dataset download is required for Phase 4. Phase 5 hardening close-out is recorded in §21.
-**Session status:** Complete — Phase 5 Step 3c committed as the final implementation commit (`HEAD` at close-out); see §0 implementation log and §21. Commits were made per independently testable step; no push has been performed.
+**Session status:** Complete — Phase 5 Step 3c committed as the final implementation commit (`a9339b8e6d3389b608cea90205769d0b485fd1ba`); see §0 implementation log and §21. Post-close-out review fixes are committed in the post-review fix commit and tracked in `docs/reviews/phase-5/2026-11-29_FULL_REVIEW_FINDINGS.md`; no push has been performed.
 
 > Read `AGENTS.md` first: before drafting or reviewing any design, read
 > `docs/standards/spec-checklist.md` and answer or mark every item N/A.
@@ -266,8 +266,12 @@ README.md, .env.example, docker-compose.yml
 
 ## 4. Verification (run these again after any change)
 
-Prerequisites: Postgres reachable on the port in `.env` (`POSTGRES_PORT=5434` here),
-Redis on `6379`, and a seeded `trips` table.
+> §4 records the **Phase 4 baseline** verification. §4.2 is the **Phase 5 final**
+> verification and is the single source of truth for final counts and status.
+
+Prerequisites: Postgres reachable on the port in `.env` (`.env.example` defaults to
+`5432`; the local handoff run used `POSTGRES_PORT=5434`), Redis on `6379`, and a seeded
+`trips` table.
 
 ```bash
 # Prisma CLI does not find the repo-root .env through pnpm --filter; export it first.
@@ -279,11 +283,11 @@ cd services/ml-service && python3 -m pytest   # 17 tests, exit 0
 docker compose --profile demo build ml-service  # builds + trains artifact in image
 ```
 
-Final re-run after the last code edit (`cc9a804`, gateway label + Docker path fix):
-`pnpm -r build` exit 0; `pnpm -r test` exit 0 (193); Python pytest exit 0 (17);
-API E2E exit 0 (9/9); `docker compose --profile demo config` exit 0. The destructive
-DB seed test was followed by `node packages/database/dist/seed.js --force` to restore
-the 25,000-row demo dataset.
+Final Phase 4 re-run after the last Phase 4 code edit (`cc9a804`, gateway label + Docker
+path fix): `pnpm -r build` exit 0; `pnpm -r test` exit 0 (193); Python pytest exit 0 (17);
+API E2E exit 0 (9/9); `docker compose --profile demo config` exit 0. That historical run
+used `node packages/database/dist/seed.js --force` to restore the 25,000-row demo dataset;
+the Phase 5 final re-run in §4.2 did not use force-seed or restore.
 
 Results from this session:
 
@@ -303,7 +307,7 @@ The E2E happy-path assertions now verify:
 ```
 status: COMPLETED, is_stub: false, totalSteps: 6 (planning + memory recall + 3 specialists + synthesis)
 orchestration.agentModel: mock-deterministic-v1, totalTokensUsed: >0
-spatialContext: { historicalTripsWithin500m: 5, historicalAverageFareWithin500m: 12.5 }
+spatialContext: { historicalTripsWithin500m > 0, historicalAverageFareWithin500m is a number }
 modelInference: { modelVersion: 'v1.0.0-synthetic25k', baseFare: <model value>, is_stub: false }
 3 specialist findings with evidence; at least one verdict non-INCONCLUSIVE
 persisted investigation_events: ATTEMPT_STARTED, STATE_TRANSITION, STEP_COMPLETED
@@ -324,7 +328,7 @@ curl -s -X POST http://localhost:3000/api/v1/investigations \
 # then poll GET /api/v1/investigations/<id> until COMPLETED
 ```
 
-**Status this session (2026-11-29): partial.**
+**Phase 4 container smoke status (2026-11-29): partial.** The final Phase 5 status is in §4.2.
 
 - ✅ `docker compose --profile demo config` passes; `docker compose --profile demo build ml-service`
   succeeds, and the rebuilt image was smoke-tested both standalone (`-p 18080:8000`) and
@@ -379,6 +383,27 @@ No force-seed, restore, TLC download, live Gemini call or dependency version cha
 used. The container-verified live walkthrough is recorded in
 `docs/walkthrough/evidence/2026-11-29-container.md`.
 
+### 4.3 Post-review fix verification
+
+The table above is the historical `a9339b8` baseline. After the fixes committed in
+the post-review fix commit and tracked in `docs/reviews/phase-5/2026-11-29_FULL_REVIEW_FINDINGS.md`, the
+following checks were re-run with `set -a; . ./.env; set +a`:
+
+| Command | Result |
+|---|---|
+| `pnpm -r build` | exit 0, all TypeScript packages |
+| `pnpm -r test` | **256 passed** — database 19, observability 8, contracts 25, fare 9, analytics 37, memory 7, api 28, mobility 24, agent-worker 99 |
+| `pnpm --filter api test:e2e` | **12 passed** — demo worker stopped first, then restarted after the run |
+| `python3 -m pytest` (ml-service) | **21 passed** |
+| `pnpm eval` | 8/8 mock cases, `allPassed: true`; no live Gemini call |
+| `docker compose --profile demo config` | exit 0 |
+
+Two repeat-run failures were found and fixed during this verification: the sweeper
+integration spec used fixed UUIDs and could collide with rows left by an interrupted run,
+and the analytics integration fixture could inherit extra rows from the same kind of
+interrupted run. Both suites now clean their own fixtures and pass on consecutive runs.
+No force-seed, TLC download, live Gemini call, or dependency version change was used.
+
 ---
 
 ## 5. Remaining work, in order
@@ -426,9 +451,9 @@ Remaining roadmap work after Phase 4 was Phase 5 only; its close-out is recorded
 
 ## 6. Environment notes & gotchas
 
-- **Postgres:** `.env` uses port **5434** (`POSTGRES_PORT=5434`). There is an unrelated
-  Postgres on `5432`; do not point tests at it. `docker compose up -d postgres` maps
-  5434→5432.
+- **Postgres:** `.env.example` defaults to `POSTGRES_PORT=5432`; the local handoff `.env`
+  used **5434** (`POSTGRES_PORT=5434`). Use the value from your own `.env` and do not point
+  tests at an unrelated database. Compose maps the configured host port to container `5432`.
 - **Redis:** `docker compose up -d redis` (6379).
 - **Prisma + `.env`:** `pnpm --filter @ridemind/database exec prisma migrate deploy` does
   **not** pick up the repo-root `.env` (cwd is the package). Export it first:
@@ -477,7 +502,7 @@ git status --short            # clean at close-out
 
 set -a; . ./.env; set +a
 docker compose up -d postgres redis
-pnpm -r test                  # 237 expected
+pnpm -r test                  # 256 expected after the post-review fixes (§4.3); 237 at baseline
 pnpm --filter api test:e2e    # 12 expected (stop the demo worker first)
 cd services/ml-service && python3 -m pytest   # 21 expected
 ```
@@ -539,16 +564,18 @@ must be non-`INCONCLUSIVE` (otherwise the test proves nothing about the data pat
 
 ## 21. Phase 5 hardening close-out (2026-11-29)
 
-**Status.** All Phase 5 implementation steps are committed: 3a `929fd1d`, 3b `be043bb`,
-3c `HEAD` at close-out (final commit of this session, author `Akarsha Fernando`, date
-`2026-11-29`; its hash is intentionally not repeated inside the commit).
-Step 3c adds the API-key boundary E2E, memory scope boundary tests, the stale-row injection
+**Status.** The Phase 5 implementation baseline is pinned to `a9339b8e6d3389b608cea90205769d0b485fd1ba`
+(author `Akarsha Fernando`, date `2026-11-29`), preceded by 3a `929fd1d` and 3b `be043bb`.
+Step 3c added the API-key boundary E2E, memory scope boundary tests, the stale-row injection
 script, the portfolio walkthrough, evidence and the documentation close-out. The commit order
-is exactly the one requested: design/review → 3a → 3b → 3c. The working tree is clean and no
-push was performed.
+is exactly the one requested: design/review → 3a → 3b → 3c. Post-close-out review fixes are
+committed in the post-review fix commit and enumerated in
+`docs/reviews/phase-5/2026-11-29_FULL_REVIEW_FINDINGS.md`; no push was performed.
 
 **Evidence status.** The recorded walkthrough is container-verified end to end with the full
-Compose demo stack; no host API or worker process was used. See §21.2 and
+Compose demo stack; no host API or worker process was used. The container session ran after
+the baseline commit, and the evidence file was corrected afterwards to record its real
+chronology and command shapes. See §21.2 and
 `docs/walkthrough/evidence/2026-11-29-container.md`.
 
 ### 21.1 Decisions closed
@@ -559,15 +586,16 @@ Compose demo stack; no host API or worker process was used. See §21.2 and
 | Persistence shape (design §2.3) | **No new business tables.** `result_summary` JSONB + `investigation_events` remain authoritative. Only `sweeper_recovery_count` and two indexes were added. Revisit indexed per-tool queries or a second tenant before adding `agent_runs`/`tool_invocations`/`findings`. |
 | Sweeper ownership (design §2.4) | Worker-owned timer with one shared `stampTerminalFailure` helper; terminal rows authoritative, conditional status writes, late completion emits `LATE_COMPLETION_AFTER_TERMINAL_FAILURE`. BullMQ stalled settings are complementary only. |
 | Test database | Destructive seed tests require `TEST_DATABASE_URL`, database name `ridemind_test`, `current_database()` agreement and the marker table. `pnpm -r test` no longer rewrites the dev dataset. |
-| Observability | Shared `packages/observability` for Node JSON logs/metrics; stdlib Python metrics. `METRICS_ENABLED=false` disables producers and returns 404 from both metrics endpoints. No runtime dependency changes. |
+| Observability | Shared `packages/observability` for Node JSON logs/metrics; stdlib Python metrics. `METRICS_ENABLED=false` disables producers and returns 404 from both metrics endpoints. No external dependency version changes; internal workspace links were added. |
 | Eval | Eight fixture cases run with `LLM_PROVIDER=mock NODE_ENV=test`; no API key and no live Gemini call. |
 
 ### 21.2 Verification and evidence
 
-The full Step 3c command sequence is in §4.2: builds clean, 237 Node tests, 12 API E2E
-tests, 21 Python tests, `pnpm eval` 8/8 mock cases, and
-`docker compose --profile demo config` exit 0. No force-seed or destructive restore was
-run; the legacy recovery command remains only in §6 and still carries its mandatory
+The full Step 3c baseline command sequence is in §4.2: builds clean, 237 Node tests,
+12 API E2E tests, 21 Python tests, `pnpm eval` 8/8 mock cases, and
+`docker compose --profile demo config` exit 0. The post-review fix re-run is in §4.3
+(256 Node tests, 12 API E2E tests, 21 Python tests). No force-seed or destructive restore
+was run; the legacy recovery command remains only in §6 and still carries its mandatory
 `current_database()` check.
 
 The runbook is `docs/walkthrough/portfolio-demo.md`. Its recorded run is
@@ -595,6 +623,7 @@ One additional, explicitly approved exception is included here: Step 3b added
 package into the API, agent-worker and migrate-seed Dockerfiles, so
 `docker compose --profile demo build` failed before the walkthrough could run. The user
 approved carrying those small Dockerfile fixes in Step 3c rather than amending the
-already-committed 3b, preserving the required commit order. No dependency version changed
-and `pnpm-lock.yaml` is untouched.
+already-committed 3b, preserving the required commit order. No external dependency version
+changed; `pnpm-lock.yaml` gained 27 workspace importer lines for the internal
+`@ridemind/observability` links.
 

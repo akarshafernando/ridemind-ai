@@ -1,6 +1,7 @@
 import { ConflictException, UnprocessableEntityException, NotFoundException } from '@nestjs/common';
 import { InvestigationsService } from '../../src/investigations/investigations.service';
 import { hashPayload } from '../../src/common/utils/hash';
+import { metrics } from '@ridemind/observability';
 
 describe('InvestigationsService (Unit)', () => {
   let service: InvestigationsService;
@@ -8,6 +9,7 @@ describe('InvestigationsService (Unit)', () => {
   let mockQueue: any;
 
   beforeEach(() => {
+    metrics.reset();
     service = new InvestigationsService();
     mockPrisma = {
       investigation: {
@@ -66,6 +68,7 @@ describe('InvestigationsService (Unit)', () => {
       expect.objectContaining({ investigationId: 'uuid-1234' }),
       { jobId: 'uuid-1234' },
     );
+    expect(metrics.render()).toContain('rm_queue_jobs_total{state="pending"} 1');
   });
 
   it('returns existing record with 200 OK when completed record is replayed with same key', async () => {

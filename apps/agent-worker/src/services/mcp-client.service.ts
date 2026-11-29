@@ -141,29 +141,31 @@ export class McpClientService {
       requestInit: { headers },
     });
     const client = new Client({ name: `agent-worker-${server}-client`, version: '0.1.0' });
+    // Expose transport before connect so timeout cleanup can close a hung handshake.
+    state.transport = transport;
+    state.client = null;
     try {
       await client.connect(transport);
       state.client = client;
-      state.transport = transport;
       return client;
     } catch (err) {
-      state.client = null;
-      state.transport = null;
+      this.resetClient(server);
       throw err;
     }
   }
 
   private resetClient(server: McpServerName): void {
     const state = this.servers[server];
-    if (state.transport) {
+    const transport = state.transport;
+    state.client = null;
+    state.transport = null;
+    if (transport) {
       try {
-        void state.transport.close();
+        void transport.close();
       } catch {
         // ignore
       }
     }
-    state.client = null;
-    state.transport = null;
   }
 
   private parseToolResponse<T>(
@@ -264,22 +266,24 @@ export class McpClientService {
 
     const startedAt = performance.now();
     try {
-      const client = await this.getClient(server);
-
-      const callPromise = client.callTool({
-        name: toolName,
-        arguments: parsedInput.data as Record<string, unknown>,
-      });
-
       let timeoutTimer: NodeJS.Timeout | undefined;
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutTimer = setTimeout(() => {
+          this.resetClient(server);
           reject(new Error(`MCP request to ${server} timed out after ${this.timeoutMs}ms`));
         }, this.timeoutMs);
       });
 
+      const operation = (async () => {
+        const client = await this.getClient(server);
+        return client.callTool({
+          name: toolName,
+          arguments: parsedInput.data as Record<string, unknown>,
+        });
+      })();
+
       const rawResult = await Promise.race([
-        callPromise.finally(() => clearTimeout(timeoutTimer)),
+        operation.finally(() => clearTimeout(timeoutTimer)),
         timeoutPromise,
       ]);
 
