@@ -16,6 +16,13 @@ versioned scikit-learn fare model.
 
 ---
 
+<p align="center">
+  <img src="docs/media/ridemind-architecture.gif" alt="RideMind AI: request flows from the API through BullMQ to the orchestrator, three ADK specialists call MCP tools, and a fare estimate returns" width="860">
+</p>
+<p align="center"><sub>Illustrative walkthrough on synthetic data with the deterministic mock LLM. Numbers shown (1,031 pickups within 500 m, $15.66 fare, holdout MAE) are recomputed from this repo by <code>scripts/verify_facts.py</code>.</sub></p>
+
+---
+
 ## Architecture
 
 ```mermaid
@@ -68,6 +75,51 @@ model (`mock-deterministic-v1` or the configured Gemini model). MCP tools are ex
 ADK through `AdkMcpToolAdapter` wrapping `McpClientService` — ADK's `MCPToolset` is not
 used (see the closed tracked exception in
 `docs/designs/phase-1-mcp-tools.md` §7.3/§11.2).
+
+### How one investigation runs
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant A as NestJS API
+    participant Q as Redis / BullMQ
+    participant W as Worker + orchestrator
+    participant S as ADK specialists
+    participant M as MCP servers
+    participant D as Postgres
+
+    C->>A: POST /api/v1/investigations
+    A->>D: persist PENDING
+    A->>Q: enqueue (jobId = investigationId)
+    A-->>C: 202 Accepted
+    Q->>W: consume job
+    Note over W: PLANNING
+    W->>M: Memory MCP recall (best-effort)
+    Note over W: GATHERING_EVIDENCE
+    par mobility / market / pricing
+        W->>S: run specialist
+        S->>M: typed tool calls (allowlisted)
+        M->>D: PostGIS / aggregate SQL
+        M-->>S: evidence
+    end
+    Note over W: SYNTHESIZING
+    W->>D: events + COMPLETED trace
+    C->>A: GET /api/v1/investigations/:id
+    A-->>C: status + DecisionSupportTrace
+```
+
+### Least-privilege tool access
+
+A specialist can only declare and execute tools in its own list
+(`SPECIALIST_TOOL_ASSIGNMENTS` in `apps/agent-worker/src/agents/mcp-tool-registry.ts`).
+The Memory MCP is used by the orchestrator, not by the specialists.
+
+| Specialist | MCP server | Allowed tools |
+|---|---|---|
+| Mobility | Mobility MCP | `get_trips_near_point`, `get_pickup_hotspots`, `compare_area_activity`, `calculate_trip_distance` |
+| Market / analytics | Analytics MCP | `get_trip_summary`, `compare_time_periods`, `get_fare_distribution`, `get_top_pickup_areas`, `get_trip_cohort` |
+| Pricing | Fare MCP | `estimate_fare`, `score_fare_anomaly`, `explain_fare_estimate`, `get_model_info` |
 
 ### Workspace Layout
 
