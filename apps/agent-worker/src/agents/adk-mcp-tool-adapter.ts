@@ -45,6 +45,41 @@ const GENAI_TYPE_MAP: Record<string, string> = {
   null: 'NULL',
 };
 
+/**
+ * Keywords accepted by the genai `Schema` proto.
+ *
+ * JSON Schema emits extra validation keywords that Gemini does not recognise —
+ * notably `exclusiveMinimum`/`exclusiveMaximum` from Zod's `.gt()`/`.lt()`,
+ * which make the API reject the entire request with
+ * "Unknown name \"exclusiveMinimum\"". Those constraints are still enforced by
+ * the contract's Zod schema at call time, so the wire schema only needs the
+ * declarative shape and the inclusive bounds.
+ */
+const GENAI_SCHEMA_KEYS = new Set([
+  'type',
+  'format',
+  'title',
+  'description',
+  'nullable',
+  'enum',
+  'maxItems',
+  'minItems',
+  'properties',
+  'required',
+  'items',
+  'anyOf',
+  'default',
+  'example',
+  'minimum',
+  'maximum',
+  'minLength',
+  'maxLength',
+  'minProperties',
+  'maxProperties',
+  'pattern',
+  'propertyOrdering',
+]);
+
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -181,6 +216,10 @@ export function toAdkParameterSchema(schema: unknown): unknown {
 
     if (key === 'items') {
       output.items = toAdkParameterSchema(value);
+      continue;
+    }
+
+    if (!GENAI_SCHEMA_KEYS.has(key)) {
       continue;
     }
 

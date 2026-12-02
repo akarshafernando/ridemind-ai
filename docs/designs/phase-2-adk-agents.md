@@ -234,8 +234,8 @@ export interface DecisionSupportTraceV2 extends DecisionSupportTrace {
 
 ### 7.1 §1. Failure & Recovery
 - **Max Step Budget:** Every agent execution run is bounded to **at most 8 steps**. If an agent exceeds 8 steps without reaching synthesis, the orchestrator terminates the loop and throws an `UnrecoverableError` (marking DB record `FAILED`).
-- **Token & Cost Budget:** Max token cap of 16,000 tokens per investigation run.
-- **Timeout Budget:** Overall agent execution timeout is bounded to `15,000ms`. External MCP calls retain their Phase 1 timeouts (`MCP_TIMEOUT_MS=5000` in prod, `1000ms` in test).
+- **Token & Cost Budget:** Default budget of 16,000 tokens per investigation run, configurable through `AGENT_MAX_TOKENS` up to a hard 64,000 ceiling. Live Gemini runs typically need more than the mock baseline.
+- **Timeout Budget:** Overall agent execution timeout defaults to `15,000ms` and is configurable through `AGENT_TIMEOUT_MS` up to a hard 120,000ms ceiling. External MCP calls retain their Phase 1 timeouts (`MCP_TIMEOUT_MS=5000` in prod, `1000ms` in test).
 - **Specialist Failure Handling:**
   - If a specialist fails due to a retryable MCP error (e.g. timeout, network flicker), the error propagates to BullMQ for standard backoff retry.
   - If a specialist receives an `UnrecoverableError` or schema mismatch, the orchestrator evaluates whether the investigation can complete with partial evidence (flagged as `INCONCLUSIVE`) or must fail terminally.
@@ -268,10 +268,10 @@ export interface DecisionSupportTraceV2 extends DecisionSupportTrace {
   - `GEMINI_API_KEY`: Google Gemini API key (optional in test mode).
   - `LLM_PROVIDER`: `mock` (demo/CI default; deterministic and key-free) or `gemini`
     (live specialists; requires `GEMINI_API_KEY`).
-  - `AGENT_MODEL`: Specialist model used with `gemini` (default: `gemini-2.5-flash`).
+  - `AGENT_MODEL`: Specialist model used with `gemini` (default: `gemini-3.5-flash-lite`).
   - `AGENT_MAX_STEPS`: Max steps per run (default: `8`).
-  - `AGENT_MAX_TOKENS`: Token budget per run (default: `16000`); read by the model factory/budgets.
-  - `AGENT_TIMEOUT_MS`: Overall agent timeout (default: `15000`).
+  - `AGENT_MAX_TOKENS`: Token budget per run (default: `16000`, hard ceiling `64000`); read by the model factory/budgets.
+  - `AGENT_TIMEOUT_MS`: Overall agent timeout (default: `15000`, hard ceiling `120000`).
 - **Testing Requirements:**
   - Unit tests for each specialist prompt and tool adapter.
   - State machine tests covering normal and early-termination paths.

@@ -387,4 +387,51 @@ describe('Evidence integrity', () => {
 
     await expect(agent.consult(request)).rejects.toThrow(/invalid SpecialistFinding/);
   });
+
+  it('ignores partially-formed model evidence and attaches canonical evidence', async () => {
+    const { adapter } = makeHarness();
+    const partialEvidenceFactory = () =>
+      new MockLlmClient({
+        turns: [
+          {
+            toolCalls: [
+              {
+                name: 'calculate_trip_distance',
+                args: {
+                  traceId: request.investigationId,
+                  pickup_latitude: request.pickup_latitude,
+                  pickup_longitude: request.pickup_longitude,
+                  dropoff_latitude: request.dropoff_latitude,
+                  dropoff_longitude: request.dropoff_longitude,
+                },
+              },
+            ],
+          },
+          {
+            text: JSON.stringify({
+              specialist: 'mobility',
+              verdict: 'NORMAL',
+              confidence: 0.8,
+              summary: 'Nearby density is normal.',
+              evidence: [{ sourceTool: 'calculate_trip_distance' }],
+            }),
+          },
+        ],
+      });
+
+    const agent = new MobilityAgent(adapter, {
+      now: fixedNow,
+      modelFactory: partialEvidenceFactory,
+    });
+
+    const result = await agent.consult(request);
+
+    expect(result.finding.evidence).toEqual([
+      expect.objectContaining({
+        sourceTool: 'calculate_trip_distance',
+        sourceServer: 'mobility',
+        timestamp: fixedNow().toISOString(),
+      }),
+    ]);
+  });
 });

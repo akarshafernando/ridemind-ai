@@ -221,8 +221,8 @@ pnpm --filter agent-worker start:dev
 | Variable | Default (`.env.example`) | Purpose |
 |---|---|---|
 | `LLM_PROVIDER` | `mock` | `mock` is deterministic and key-free; `gemini` needs `GEMINI_API_KEY`. |
-| `AGENT_MODEL` | `gemini-2.5-flash` | Specialist model when `LLM_PROVIDER=gemini`. |
-| `AGENT_MAX_STEPS` / `AGENT_MAX_TOKENS` / `AGENT_TIMEOUT_MS` | `8` / `16000` / `15000` | Per-run budgets. |
+| `AGENT_MODEL` | `gemini-3.5-flash-lite` | Specialist model when `LLM_PROVIDER=gemini`. |
+| `AGENT_MAX_STEPS` / `AGENT_MAX_TOKENS` / `AGENT_TIMEOUT_MS` | `8` / `16000` (max `64000`) / `15000` (max `120000`) | Per-run budgets. Live Gemini needs a larger token/timeout budget than mock. |
 | `MEMORY_MCP_URL` / `MEMORY_MCP_PORT` | `http://localhost:3004/mcp` / `3004` | Memory MCP endpoint. |
 | `MEMORY_SCOPE_TYPE` / `MEMORY_SCOPE_ID` | `global` / empty | Trusted worker scope headers; never derived from tool input or client headers. |
 | `WORKING_MEMORY_TTL_SECONDS` | `3600` | Redis working-state expiry. |

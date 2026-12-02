@@ -416,6 +416,17 @@ describe('InvestigationOrchestrator', () => {
     );
   });
 
+  it('honours a token budget above the 16k default (live-model budget)', () => {
+    const orchestrator = new InvestigationOrchestrator(mockMcpClient, {
+      specialists: [],
+      maxTokens: 48_000,
+    });
+
+    expect(
+      (orchestrator as unknown as { maxTokens: number }).maxTokens,
+    ).toBe(48_000);
+  });
+
   it('enforces execution timeout budget', async () => {
     const slowSpecialist: SpecialistRunner = {
       role: 'mobility',
@@ -432,6 +443,17 @@ describe('InvestigationOrchestrator', () => {
     await expect(orchestrator.execute(samplePayload)).rejects.toThrow(
       AgentTimeoutError,
     );
+  });
+
+  it('honours a configured timeout above the 15s default (live-model budget)', () => {
+    const orchestrator = new InvestigationOrchestrator(mockMcpClient, {
+      specialists: [],
+      timeoutMs: 45_000,
+    });
+
+    expect(
+      (orchestrator as unknown as { timeoutMs: number }).timeoutMs,
+    ).toBe(45_000);
   });
 
   it('handles partial specialist failures gracefully when error is non-retryable', async () => {

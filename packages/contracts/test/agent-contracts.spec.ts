@@ -3,6 +3,7 @@ import {
   DecisionSupportTraceV2Schema,
   EvidenceItemSchema,
   MAX_AGENT_STEPS,
+  MAX_AGENT_TOKEN_BUDGET,
   MAX_AGENT_TOKENS,
   SpecialistFindingSchema,
 } from '../src';
@@ -157,7 +158,11 @@ describe('DecisionSupportTraceV2Schema', () => {
     expect(DecisionSupportTraceV2Schema.safeParse(trace).success).toBe(false);
 
     trace.orchestration.totalSteps = MAX_AGENT_STEPS;
+    // Above the mock default but still within the configurable ceiling.
     trace.orchestration.totalTokensUsed = MAX_AGENT_TOKENS + 1;
+    expect(DecisionSupportTraceV2Schema.safeParse(trace).success).toBe(true);
+
+    trace.orchestration.totalTokensUsed = MAX_AGENT_TOKEN_BUDGET + 1;
     expect(DecisionSupportTraceV2Schema.safeParse(trace).success).toBe(false);
   });
 });

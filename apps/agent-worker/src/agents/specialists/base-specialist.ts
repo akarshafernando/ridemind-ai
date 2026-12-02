@@ -1,5 +1,6 @@
 import { Event, InMemoryRunner, LlmAgent } from '@google/adk';
 import {
+  EvidenceItemSchema,
   SpecialistFinding,
   SpecialistFindingSchema,
   SpecialistRole,
@@ -76,6 +77,9 @@ export abstract class BaseSpecialistAgent {
       model,
       instruction: this.systemInstruction,
       tools: this.adapter.createToolsForSpecialist(this.tools),
+      // Gemini accepts JSON mode alongside function calling. Forcing JSON for
+      // the final turn prevents unescaped quotes/newlines from corrupting it.
+      generateContentConfig: { responseMimeType: 'application/json' },
       beforeToolCallback: ({ tool }) => {
         assertToolAllowed(this.role, tool.name);
         return undefined;
@@ -175,7 +179,7 @@ export abstract class BaseSpecialistAgent {
       );
     }
 
-    const result = SpecialistFindingSchema.safeParse(parsed);
+    const result = SpecialistFindingSchema.safeParse(normalizeModelEvidence(parsed));
     if (!result.success) {
       throw new Error(
         `Specialist '${this.role}' returned an invalid SpecialistFinding: ${result.error.message}`,
@@ -183,6 +187,25 @@ export abstract class BaseSpecialistAgent {
     }
     return result.data;
   }
+}
+
+/**
+ * The worker replaces model-authored evidence with canonical evidence from the
+ * recorded tool runs, so partially-populated evidence entries are noise rather
+ * than a reason to discard an otherwise valid finding. Fully-formed citations
+ * survive this filter, which keeps the "cannot cite a tool it did not execute"
+ * guard in `canonicalizeEvidence` intact.
+ */
+function normalizeModelEvidence(parsed: unknown): unknown {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return parsed;
+  }
+  const record = parsed as Record<string, unknown>;
+  const evidence = Array.isArray(record.evidence) ? record.evidence : [];
+  return {
+    ...record,
+    evidence: evidence.filter((item) => EvidenceItemSchema.safeParse(item).success),
+  };
 }
 
 function extractFinalText(events: Event[]): string {

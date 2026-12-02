@@ -27,8 +27,13 @@ export const SpecialistVerdictSchema = z.enum([
 export const MAX_EVIDENCE_ITEMS_PER_FINDING = 20;
 export const MAX_SPECIALIST_FINDINGS = 3;
 export const MAX_AGENT_STEPS = 8;
+/** Default per-run token budget (the mock/demo baseline). */
 export const MAX_AGENT_TOKENS = 16_000;
+/** Hard ceiling for `AGENT_MAX_TOKENS`; live-model runs need more than the default. */
+export const MAX_AGENT_TOKEN_BUDGET = 64_000;
 export const DEFAULT_AGENT_TIMEOUT_MS = 15_000;
+/** Upper bound for `AGENT_TIMEOUT_MS`; live-model runs are slower than mock. */
+export const MAX_AGENT_TIMEOUT_MS = 120_000;
 
 /**
  * A single traceable tool run. `querySummary` records the bounded inputs the
@@ -68,7 +73,7 @@ export const OrchestrationMetadataSchema = z.object({
   provider: LlmProviderSchema,
   agentModel: z.string().min(1).max(128),
   totalSteps: z.number().int().min(0).max(MAX_AGENT_STEPS),
-  totalTokensUsed: z.number().int().min(0).max(MAX_AGENT_TOKENS).optional(),
+  totalTokensUsed: z.number().int().min(0).max(MAX_AGENT_TOKEN_BUDGET).optional(),
   specialistFindings: z
     .array(SpecialistFindingSchema)
     .max(MAX_SPECIALIST_FINDINGS),

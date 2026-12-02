@@ -11,6 +11,8 @@ import {
   InvestigationJobPayload,
   LlmProvider,
   MAX_AGENT_STEPS,
+  MAX_AGENT_TIMEOUT_MS,
+  MAX_AGENT_TOKEN_BUDGET,
   MAX_AGENT_TOKENS,
   SpecialistFinding,
   SpecialistRole,
@@ -70,7 +72,7 @@ function resolveAgentModel(): string {
   if (resolveProvider() === 'mock') {
     return 'mock-deterministic-v1';
   }
-  return process.env.AGENT_MODEL ?? 'gemini-2.5-flash';
+  return process.env.AGENT_MODEL ?? 'gemini-3.5-flash-lite';
 }
 
 function errorMessage(error: unknown): string {
@@ -191,11 +193,11 @@ export class InvestigationOrchestrator {
     );
     this.maxTokens = Math.min(
       options.maxTokens ?? envInt('AGENT_MAX_TOKENS', MAX_AGENT_TOKENS),
-      MAX_AGENT_TOKENS,
+      MAX_AGENT_TOKEN_BUDGET,
     );
     this.timeoutMs = Math.min(
       options.timeoutMs ?? envInt('AGENT_TIMEOUT_MS', DEFAULT_AGENT_TIMEOUT_MS),
-      DEFAULT_AGENT_TIMEOUT_MS,
+      MAX_AGENT_TIMEOUT_MS,
     );
     this.analysisWindowDays = Math.min(
       Math.max(options.analysisWindowDays ?? DEFAULT_ANALYSIS_WINDOW_DAYS, 1),

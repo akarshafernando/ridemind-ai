@@ -39,6 +39,29 @@ describe('toAdkParameterSchema', () => {
     expect(converted.required).toEqual(['name']);
   });
 
+  it('drops JSON Schema keywords Gemini rejects, keeping inclusive bounds', () => {
+    const converted = toAdkParameterSchema({
+      type: 'object',
+      properties: {
+        distance: {
+          type: 'number',
+          exclusiveMinimum: 0,
+          exclusiveMaximum: 500,
+          minimum: 0,
+          maximum: 500,
+          multipleOf: 0.1,
+        },
+      },
+      required: ['distance'],
+    }) as { properties: Record<string, Record<string, unknown>> };
+
+    expect(converted.properties.distance).toEqual({
+      type: 'NUMBER',
+      minimum: 0,
+      maximum: 500,
+    });
+  });
+
   it('flattens allOf intersections into one object schema', () => {
     const converted = toAdkParameterSchema({
       allOf: [
@@ -134,6 +157,9 @@ describe('AdkMcpToolAdapter declarations', () => {
       const declaration = adapter.getFunctionDeclaration(name);
       expect(declaration.name).toBe(name);
       expect(declaration.parameters?.type).toBe('OBJECT');
+      expect(JSON.stringify(declaration.parameters)).not.toMatch(
+        /exclusiveMinimum|exclusiveMaximum|multipleOf/,
+      );
     }
   });
 });
